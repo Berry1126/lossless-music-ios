@@ -127,9 +127,8 @@ struct LibraryView: View {
                             .foregroundColor(.secondary)
                     }
                 }
-
-                Color.clear.frame(height: 70).listRowSeparator(.hidden)
             }
+            .miniPlayerBottomInset()
             .navigationTitle(L10n.t("音乐库", "ライブラリ"))
             .toolbar {
                 if auth.isAuthenticated {
@@ -259,9 +258,9 @@ struct FavoritesListView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
+        .miniPlayerBottomInset()
         .navigationTitle(L10n.t("我喜欢的音乐", "お気に入り"))
         .refreshable {
             await auth.refreshFavorites()
@@ -302,9 +301,9 @@ struct PlayHistoryView: View {
                     tracks.remove(atOffsets: offsets)
                 }
             }
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
+        .miniPlayerBottomInset()
         .navigationTitle(L10n.t("最近播放", "再生履歴"))
         .toolbar {
             if !tracks.isEmpty {

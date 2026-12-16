@@ -17,6 +17,8 @@ final class CookieStore {
     private let service = "com.dlmusic.lossless.ios.keystore"
     private let cookiesAccount = "dl_music_secure_cookies_v1"
     private let tokenAccountPrefix = "dl_music_client_token_"
+    private let fallbackCookiesKey = "dl_music_fallback_cookies_v1"
+    private let fallbackTokenPrefix = "dl_music_fallback_token_"
     private let lock = NSLock()
 
     private init() {
@@ -26,8 +28,18 @@ final class CookieStore {
     func hydrateSharedCookieStorage() {
         let records = loadCookieRecords()
         let now = Date()
+        let existing = HTTPCookieStorage.shared.cookies ?? []
         for record in records {
             if let exp = record.expiresTimestamp, Date(timeIntervalSince1970: exp) <= now {
+                continue
+            }
+            let hasNewer = existing.contains { c in
+                c.name == record.name &&
+                c.domain.caseInsensitiveCompare(record.domain) == .orderedSame &&
+                c.path == record.path &&
+                (c.expiresDate == nil || c.expiresDate! > now)
+            }
+            if hasNewer {
                 continue
             }
             var props: [HTTPCookiePropertyKey: Any] = [
@@ -74,7 +86,7 @@ final class CookieStore {
             )
         }
         if let data = try? JSONEncoder().encode(records) {
-            saveKeychainData(data, account: cookiesAccount)
+            saveKeychainData(data, account: cookiesAccount, fallbackKey: fallbackCookiesKey)
         }
     }
 
@@ -109,34 +121,42 @@ final class CookieStore {
                 HTTPCookieStorage.shared.deleteCookie(cookie)
             }
         }
+        deleteKeychainData(account: cookiesAccount, fallbackKey: fallbackCookiesKey)
         persistCookiesFromSharedStorage()
     }
 
     func saveClientToken(_ token: String, for host: String) {
         guard let data = token.data(using: .utf8) else { return }
-        saveKeychainData(data, account: tokenAccountPrefix + host.lowercased())
+        let normalized = host.lowercased()
+        saveKeychainData(data, account: tokenAccountPrefix + normalized, fallbackKey: fallbackTokenPrefix + normalized)
     }
 
     func loadClientToken(for host: String) -> String? {
-        guard let data = loadKeychainData(account: tokenAccountPrefix + host.lowercased()) else { return nil }
+        let normalized = host.lowercased()
+        guard let data = loadKeychainData(account: tokenAccountPrefix + normalized, fallbackKey: fallbackTokenPrefix + normalized) else {
+            return nil
+        }
         return String(data: data, encoding: .utf8)
     }
 
     func clearClientToken(for host: String) {
-        deleteKeychainData(account: tokenAccountPrefix + host.lowercased())
+        let normalized = host.lowercased()
+        deleteKeychainData(account: tokenAccountPrefix + normalized, fallbackKey: fallbackTokenPrefix + normalized)
     }
 
     private func loadCookieRecords() -> [StoredCookieRecord] {
-        guard let data = loadKeychainData(account: cookiesAccount),
+        guard let data = loadKeychainData(account: cookiesAccount, fallbackKey: fallbackCookiesKey),
               let records = try? JSONDecoder().decode([StoredCookieRecord].self, from: data) else {
             return []
         }
         return records
     }
 
-    private func saveKeychainData(_ data: Data, account: String) {
+    private func saveKeychainData(_ data: Data, account: String, fallbackKey: String) {
         lock.lock()
         defer { lock.unlock() }
+
+        UserDefaults.standard.set(data, forKey: fallbackKey)
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -151,7 +171,7 @@ final class CookieStore {
         SecItemAdd(addQuery as CFDictionary, nil)
     }
 
-    private func loadKeychainData(account: String) -> Data? {
+    private func loadKeychainData(account: String, fallbackKey: String) -> Data? {
         lock.lock()
         defer { lock.unlock() }
 
@@ -164,13 +184,17 @@ final class CookieStore {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess else { return nil }
-        return item as? Data
+        if status == errSecSuccess, let data = item as? Data {
+            return data
+        }
+        return UserDefaults.standard.data(forKey: fallbackKey)
     }
 
-    private func deleteKeychainData(account: String) {
+    private func deleteKeychainData(account: String, fallbackKey: String) {
         lock.lock()
         defer { lock.unlock() }
+
+        UserDefaults.standard.removeObject(forKey: fallbackKey)
 
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

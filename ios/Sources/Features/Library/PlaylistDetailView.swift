@@ -82,9 +82,8 @@ struct PlaylistDetailView: View {
                     }
                 }
             }
-
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
+        .miniPlayerBottomInset()
         .navigationTitle(activePlaylist.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

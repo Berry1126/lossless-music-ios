@@ -8,6 +8,10 @@ struct LosslessMusicApp: App {
     @StateObject private var downloadManager = DownloadManager.shared
     @StateObject private var roomClient = ListenRoomClient.shared
 
+    init() {
+        CookieStore.shared.hydrateSharedCookieStorage()
+    }
+
     var body: some Scene {
         WindowGroup {
             MainTabView()

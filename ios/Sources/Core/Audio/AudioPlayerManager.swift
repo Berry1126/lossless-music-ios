@@ -83,6 +83,7 @@ final class AudioPlayerManager: ObservableObject {
     private var activeStreamCandidate: StreamCandidate?
     private var pendingResumeTime: Double = 0
     private var isSeeking: Bool = false
+    private var seekGeneration: Int = 0
     private var prefetchedNextTrackId: String?
     private var upcomingShuffleIndex: Int?
     private var didTriggerNextPrefetchForCurrent: Bool = false
@@ -304,6 +305,8 @@ final class AudioPlayerManager: ObservableObject {
         currentTrackCacheTask?.cancel()
         nextTrackPrefetchTask?.cancel()
         cleanupPlayer()
+        seekGeneration += 1
+        isSeeking = false
         queue.removeAll()
         currentIndex = -1
         isPlaying = false
@@ -366,16 +369,20 @@ final class AudioPlayerManager: ObservableObject {
     func seek(to seconds: Double) {
         guard let player = player else { return }
         let clamped = max(0, min(seconds, duration > 0 ? duration : seconds))
+        seekGeneration += 1
+        let gen = seekGeneration
         isSeeking = true
         currentTime = clamped
         syncCurrentLyricLine(at: clamped, forceUpdateNowPlaying: true)
         let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
-                guard let self = self else { return }
+                guard let self = self, self.seekGeneration == gen else { return }
                 self.isSeeking = false
-                self.currentTime = clamped
-                self.syncCurrentLyricLine(at: clamped, forceUpdateNowPlaying: true)
+                let actualSec = self.player?.currentTime().seconds ?? clamped
+                let resolvedSec = (finished && actualSec.isFinite && actualSec >= 0) ? actualSec : clamped
+                self.currentTime = resolvedSec
+                self.syncCurrentLyricLine(at: resolvedSec, forceUpdateNowPlaying: true)
             }
         }
     }
@@ -422,6 +429,7 @@ final class AudioPlayerManager: ObservableObject {
         isPlaying = false
         isPlayingFromCache = false
         pendingResumeTime = resumeAt
+        seekGeneration += 1
         isSeeking = false
         currentTime = resumeAt
         bufferedTime = resumeAt
@@ -570,7 +578,10 @@ final class AudioPlayerManager: ObservableObject {
 
     private func startAVPlayer(with url: URL, headers: [String: String], track: TrackDto) async {
         configureAudioSession()
-        let options: [String: Any]? = headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers]
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        if !headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        }
         let asset = AVURLAsset(url: url, options: options)
         await startAVPlayer(withAsset: asset, track: track)
     }

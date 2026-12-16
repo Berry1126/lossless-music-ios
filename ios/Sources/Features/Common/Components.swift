@@ -468,3 +468,24 @@ func formatByteSize(_ bytes: Int64) -> String {
     formatter.countStyle = .file
     return formatter.string(fromByteCount: bytes)
 }
+
+private struct MiniPlayerBottomInsetModifier: ViewModifier {
+    @EnvironmentObject private var player: AudioPlayerManager
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if player.currentTrack != nil {
+                    Color.clear
+                        .frame(height: 82)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+extension View {
+    func miniPlayerBottomInset() -> some View {
+        modifier(MiniPlayerBottomInsetModifier())
+    }
+}

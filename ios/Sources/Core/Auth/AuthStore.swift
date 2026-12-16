@@ -15,11 +15,23 @@ final class AuthStore: ObservableObject {
     @Published private(set) var isLoading: Bool = false
     @Published var kickedBannerMessage: String?
 
+    private let authSnapshotKey = "dlmusic.auth_me_snapshot_v1"
+
     var isAuthenticated: Bool {
         authMe?.authenticated == true || user != nil
     }
 
     private init() {
+        CookieStore.shared.hydrateSharedCookieStorage()
+        if let data = UserDefaults.standard.data(forKey: authSnapshotKey),
+           let cached = try? JSONDecoder().decode(AuthMeData.self, from: data),
+           cached.authenticated,
+           cached.user != nil {
+            self.authMe = cached
+            self.user = cached.user
+            self.quota = cached.quota
+        }
+
         NotificationCenter.default.addObserver(
             forName: .dlAuthInvalidated,
             object: nil,
@@ -32,16 +44,31 @@ final class AuthStore: ObservableObject {
         }
     }
 
+    private func saveAuthSnapshot(_ me: AuthMeData?) {
+        if let me = me, me.authenticated, me.user != nil,
+           let encoded = try? JSONEncoder().encode(me) {
+            UserDefaults.standard.set(encoded, forKey: authSnapshotKey)
+        } else if me == nil || me?.authenticated == false {
+            UserDefaults.standard.removeObject(forKey: authSnapshotKey)
+        }
+    }
+
     func bootstrap() async {
         isLoading = true
         defer { isLoading = false }
+        CookieStore.shared.hydrateSharedCookieStorage()
         do {
             let data = try await APIClient.shared.bootstrap()
-            authMe = data.auth
-            user = data.auth?.user
-            quota = data.auth?.quota
-            announcement = data.announcement
-            platformStatus = data.platformStatus
+            if let authData = data.auth {
+                authMe = authData
+                user = authData.user
+                quota = authData.quota
+                saveAuthSnapshot(authData)
+            } else {
+                await refreshAuth()
+            }
+            if let ann = data.announcement { announcement = ann }
+            if let ps = data.platformStatus { platformStatus = ps }
             if isAuthenticated {
                 await refreshUserLibrary()
             }
@@ -56,6 +83,7 @@ final class AuthStore: ObservableObject {
             authMe = me
             user = me.user
             quota = me.quota
+            saveAuthSnapshot(me)
             if me.authenticated {
                 await refreshUserLibrary()
             }
@@ -119,6 +147,7 @@ final class AuthStore: ObservableObject {
 
     func logout() async {
         _ = try? await APIClient.shared.logout()
+        UserDefaults.standard.removeObject(forKey: authSnapshotKey)
         user = nil
         quota = nil
         favoriteTracks = []
@@ -202,6 +231,7 @@ final class AuthStore: ObservableObject {
     }
 
     private func handleAuthInvalidated(message: String?) {
+        UserDefaults.standard.removeObject(forKey: authSnapshotKey)
         user = nil
         quota = nil
         favoriteTracks = []

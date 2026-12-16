@@ -140,9 +140,9 @@ struct SearchView: View {
                             onAddToPlaylist: { sheetTrack = $0 }
                         )
                     }
-                    Color.clear.frame(height: 80).listRowSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .miniPlayerBottomInset()
             }
 
         case .playlists:
@@ -187,9 +187,9 @@ struct SearchView: View {
                             }
                         }
                     }
-                    Color.clear.frame(height: 80).listRowSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .miniPlayerBottomInset()
             }
 
         case .artists:
@@ -215,9 +215,9 @@ struct SearchView: View {
                             }
                         }
                     }
-                    Color.clear.frame(height: 80).listRowSeparator(.hidden)
                 }
                 .listStyle(.plain)
+                .miniPlayerBottomInset()
             }
 
         case .parse:
@@ -248,6 +248,7 @@ struct SearchView: View {
                     }
                 }
             }
+            .miniPlayerBottomInset()
         }
     }
 
@@ -297,6 +298,7 @@ struct SearchView: View {
             }
             .padding(.top, 12)
         }
+        .miniPlayerBottomInset()
     }
 
     private func loadSearchHistory() async {

@@ -122,11 +122,10 @@ struct DiscoverView: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 200)
                     }
-
-                    Spacer(minLength: 80)
                 }
                 .padding(.top, 8)
             }
+            .miniPlayerBottomInset()
             .navigationTitle(L10n.t("发现音乐", "音楽を発見"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -331,10 +330,9 @@ struct ChartDetailView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
-
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
+        .miniPlayerBottomInset()
         .navigationTitle(chart.title)
         .overlay {
             if isLoading && tracks.isEmpty {
@@ -398,10 +396,9 @@ struct RemotePlaylistDetailView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
-
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
+        .miniPlayerBottomInset()
         .navigationTitle(displayTitle.isEmpty ? title : displayTitle)
         .overlay {
             if isLoading && tracks.isEmpty {
@@ -467,9 +464,8 @@ struct HotArtistsView: View {
                     }
                 }
             }
-
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
+        .miniPlayerBottomInset()
         .navigationTitle(L10n.t("热门歌手", "人気アーティスト"))
         .overlay {
             if isLoading && artists.isEmpty {
@@ -538,10 +534,9 @@ struct ArtistDetailView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
-
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
+        .miniPlayerBottomInset()
         .navigationTitle(artist.name)
         .overlay {
             if isLoading && tracks.isEmpty {
@@ -618,11 +613,10 @@ struct AlbumDetailView: View {
                         onAddToPlaylist: { sheetTrack = $0 }
                     )
                 }
-
-                Color.clear.frame(height: 80).listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain)
+        .miniPlayerBottomInset()
         .navigationTitle(detail?.title ?? fallbackTitle)
         .overlay {
             if isLoading && detail == nil {

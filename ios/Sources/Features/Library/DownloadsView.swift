@@ -105,9 +105,8 @@ struct DownloadsView: View {
                     }
                 }
             }
-
-            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
+        .miniPlayerBottomInset()
         .navigationTitle(L10n.t("本地下载", "ローカルダウンロード"))
         .toolbar {
             if !downloads.downloadedFiles.isEmpty {

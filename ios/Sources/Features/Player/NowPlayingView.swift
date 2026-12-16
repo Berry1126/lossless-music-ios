@@ -267,6 +267,16 @@ struct NowPlayingView: View {
                             endPoint: .bottom
                         )
                     )
+                    .onAppear {
+                        if let i = activeIdx, i < player.lyrics.count {
+                            proxy.scrollTo(player.lyrics[i].id, anchor: .center)
+                        }
+                    }
+                    .onChange(of: player.lyrics.count) { _ in
+                        if let i = activeIdx, i < player.lyrics.count {
+                            proxy.scrollTo(player.lyrics[i].id, anchor: .center)
+                        }
+                    }
                     .onChange(of: activeIdx) { newIdx in
                         if let i = newIdx, i < player.lyrics.count {
                             withAnimation(.easeInOut(duration: 0.3)) {

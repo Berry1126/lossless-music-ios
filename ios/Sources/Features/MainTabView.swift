@@ -37,7 +37,7 @@ struct MainTabView: View {
         .safeAreaInset(edge: .bottom) {
             if player.currentTrack != nil {
                 MiniPlayerBar(showFullPlayer: $showFullPlayer)
-                    .padding(.bottom, 52)
+                    .padding(.bottom, 58)
             }
         }
         .fullScreenCover(isPresented: $showFullPlayer) {

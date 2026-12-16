@@ -276,6 +276,19 @@ struct PlatformStatusData: Codable {
         case enabledPlatforms = "enabled_platforms"
         case subtitle
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let dict = try? c.decodeIfPresent([String: PlatformSwitchDto].self, forKey: .platforms) {
+            platforms = dict.keys.sorted().compactMap { dict[$0] }
+        } else if let arr = try? c.decodeIfPresent([PlatformSwitchDto].self, forKey: .platforms) {
+            platforms = arr
+        } else {
+            platforms = nil
+        }
+        enabledPlatforms = try? c.decodeIfPresent([String].self, forKey: .enabledPlatforms)
+        subtitle = c.decodeLossyStringIfPresent(forKey: .subtitle)
+    }
 }
 
 struct VipExpiryNoticeDto: Codable, Identifiable {
@@ -321,6 +334,17 @@ struct BootstrapData: Codable {
         case communityPool = "community_pool"
         case vipExpiryNotices = "vip_expiry_notices"
         case cfEdgeIps = "cf_edge_ips"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        token = c.decodeLossyStringIfPresent(forKey: .token)
+        auth = try? c.decodeIfPresent(AuthMeData.self, forKey: .auth)
+        platformStatus = try? c.decodeIfPresent(PlatformStatusData.self, forKey: .platformStatus)
+        announcement = try? c.decodeIfPresent(AnnouncementDto.self, forKey: .announcement)
+        communityPool = try? c.decodeIfPresent(CommunityPoolData.self, forKey: .communityPool)
+        vipExpiryNotices = try? c.decodeIfPresent([VipExpiryNoticeDto].self, forKey: .vipExpiryNotices)
+        cfEdgeIps = try? c.decodeIfPresent([String].self, forKey: .cfEdgeIps)
     }
 }
 
@@ -942,6 +966,14 @@ struct InsightTopArtistDto: Codable, Identifiable {
         case trackCount = "track_count"
         case cover
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        artist = c.decodeLossyStringIfPresent(forKey: .artist) ?? ""
+        playCount = c.decodeLossyIntIfPresent(forKey: .playCount)
+        trackCount = c.decodeLossyIntIfPresent(forKey: .trackCount)
+        cover = c.decodeLossyStringIfPresent(forKey: .cover)
+    }
 }
 
 struct InsightPlatformBreakdownDto: Codable, Identifiable {
@@ -951,6 +983,18 @@ struct InsightPlatformBreakdownDto: Codable, Identifiable {
     let share: Double?
 
     var id: String { platform }
+
+    enum CodingKeys: String, CodingKey {
+        case platform, plays, downloads, share
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        platform = c.decodeLossyStringIfPresent(forKey: .platform) ?? "unknown"
+        plays = c.decodeLossyIntIfPresent(forKey: .plays)
+        downloads = c.decodeLossyIntIfPresent(forKey: .downloads)
+        share = c.decodeLossyDoubleIfPresent(forKey: .share)
+    }
 }
 
 struct UserInsightsData: Codable {
@@ -988,6 +1032,26 @@ struct UserInsightsData: Codable {
         case topArtists = "top_artists"
         case topTracks = "top_tracks"
         case platformBreakdown = "platform_breakdown"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userKey = c.decodeLossyStringIfPresent(forKey: .userKey)
+        rangeKey = c.decodeLossyStringIfPresent(forKey: .rangeKey)
+        sinceTs = c.decodeLossyStringIfPresent(forKey: .sinceTs)
+        generatedAt = c.decodeLossyStringIfPresent(forKey: .generatedAt)
+        totalPlays = c.decodeLossyIntIfPresent(forKey: .totalPlays)
+        uniqueTracksPlayed = c.decodeLossyIntIfPresent(forKey: .uniqueTracksPlayed)
+        totalDownloads = c.decodeLossyIntIfPresent(forKey: .totalDownloads)
+        estimatedHours = c.decodeLossyDoubleIfPresent(forKey: .estimatedHours)
+        losslessRatio = c.decodeLossyDoubleIfPresent(forKey: .losslessRatio)
+        losslessDownloads = c.decodeLossyIntIfPresent(forKey: .losslessDownloads)
+        losslessPlays = c.decodeLossyIntIfPresent(forKey: .losslessPlays)
+        favoritesCount = c.decodeLossyIntIfPresent(forKey: .favoritesCount)
+        playlistsCount = c.decodeLossyIntIfPresent(forKey: .playlistsCount)
+        topArtists = try? c.decodeIfPresent([InsightTopArtistDto].self, forKey: .topArtists)
+        topTracks = try? c.decodeIfPresent([TrackDto].self, forKey: .topTracks)
+        platformBreakdown = try? c.decodeIfPresent([InsightPlatformBreakdownDto].self, forKey: .platformBreakdown)
     }
 }
 
@@ -1041,11 +1105,26 @@ struct PlatformScarcityDto: Codable, Identifiable {
         case scarcityScore = "scarcity_score"
         case urgent, badge, recommended
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        platform = c.decodeLossyStringIfPresent(forKey: .platform) ?? ""
+        name = c.decodeLossyStringIfPresent(forKey: .name)
+        activeVipCount = c.decodeLossyIntIfPresent(forKey: .activeVipCount)
+        demandCount = c.decodeLossyIntIfPresent(forKey: .demandCount)
+        demandShare = c.decodeLossyDoubleIfPresent(forKey: .demandShare)
+        demandPerVip = c.decodeLossyDoubleIfPresent(forKey: .demandPerVip)
+        scarcityLevel = c.decodeLossyStringIfPresent(forKey: .scarcityLevel)
+        scarcityScore = c.decodeLossyDoubleIfPresent(forKey: .scarcityScore)
+        urgent = c.decodeLossyBoolIfPresent(forKey: .urgent)
+        badge = c.decodeLossyStringIfPresent(forKey: .badge)
+        recommended = c.decodeLossyBoolIfPresent(forKey: .recommended)
+    }
 }
 
 struct VipScarcitySummaryDto: Codable {
     let platforms: [PlatformScarcityDto]?
-    let mostNeeded: String?
+    let mostNeeded: [String]?
     let urgentPlatforms: [String]?
     let totalActiveVip: Int?
 
@@ -1055,12 +1134,49 @@ struct VipScarcitySummaryDto: Codable {
         case urgentPlatforms = "urgent_platforms"
         case totalActiveVip = "total_active_vip"
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let dict = try? c.decodeIfPresent([String: PlatformScarcityDto].self, forKey: .platforms) {
+            platforms = dict.keys.sorted().compactMap { dict[$0] }
+        } else if let arr = try? c.decodeIfPresent([PlatformScarcityDto].self, forKey: .platforms) {
+            platforms = arr
+        } else {
+            platforms = nil
+        }
+        if let arr = try? c.decodeIfPresent([String].self, forKey: .mostNeeded) {
+            mostNeeded = arr
+        } else if let single = c.decodeLossyStringIfPresent(forKey: .mostNeeded) {
+            mostNeeded = [single]
+        } else {
+            mostNeeded = nil
+        }
+        urgentPlatforms = try? c.decodeIfPresent([String].self, forKey: .urgentPlatforms)
+        totalActiveVip = c.decodeLossyIntIfPresent(forKey: .totalActiveVip)
+    }
 }
 
 struct CommunityPoolData: Codable {
     let platforms: [String: Int]?
     let total: Int?
     let scarcity: VipScarcitySummaryDto?
+
+    enum CodingKeys: String, CodingKey {
+        case platforms, total, scarcity
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let map = try? c.decodeIfPresent([String: Int].self, forKey: .platforms) {
+            platforms = map
+        } else if let dmap = try? c.decodeIfPresent([String: Double].self, forKey: .platforms) {
+            platforms = dmap.mapValues { Int($0) }
+        } else {
+            platforms = nil
+        }
+        total = c.decodeLossyIntIfPresent(forKey: .total)
+        scarcity = try? c.decodeIfPresent(VipScarcitySummaryDto.self, forKey: .scarcity)
+    }
 }
 
 struct ContributorDto: Codable, Identifiable {
@@ -1093,6 +1209,24 @@ struct ContributorDto: Codable, Identifiable {
         case latestAt = "latest_at"
         case isAnonymous = "is_anonymous"
         case isSelf = "is_self"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userKey = c.decodeLossyStringIfPresent(forKey: .userKey)
+        userId = c.decodeLossyStringIfPresent(forKey: .userId)
+        uid = c.decodeLossyStringIfPresent(forKey: .uid)
+        name = c.decodeLossyStringIfPresent(forKey: .name)
+        avatar = c.decodeLossyStringIfPresent(forKey: .avatar)
+        provider = c.decodeLossyStringIfPresent(forKey: .provider)
+        trustLevel = c.decodeLossyIntIfPresent(forKey: .trustLevel)
+        platforms = try? c.decodeIfPresent([String].self, forKey: .platforms)
+        platformCounts = try? c.decodeIfPresent([String: Int].self, forKey: .platformCounts)
+        accountsCount = c.decodeLossyIntIfPresent(forKey: .accountsCount)
+        activeCount = c.decodeLossyIntIfPresent(forKey: .activeCount)
+        latestAt = c.decodeLossyStringIfPresent(forKey: .latestAt)
+        isAnonymous = c.decodeLossyBoolIfPresent(forKey: .isAnonymous)
+        isSelf = c.decodeLossyBoolIfPresent(forKey: .isSelf)
     }
 }
 
@@ -1142,6 +1276,22 @@ struct ContributedVipAccountDto: Codable, Identifiable {
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accountId = c.decodeLossyStringIfPresent(forKey: .accountId) ?? UUID().uuidString
+        platform = c.decodeLossyStringIfPresent(forKey: .platform)
+        platformName = c.decodeLossyStringIfPresent(forKey: .platformName)
+        accountLabel = c.decodeLossyStringIfPresent(forKey: .accountLabel)
+        vipLevel = c.decodeLossyStringIfPresent(forKey: .vipLevel)
+        status = c.decodeLossyStringIfPresent(forKey: .status)
+        isActive = c.decodeLossyBoolIfPresent(forKey: .isActive)
+        isAnonymous = c.decodeLossyBoolIfPresent(forKey: .isAnonymous)
+        contributedCount = c.decodeLossyIntIfPresent(forKey: .contributedCount)
+        contributedDays = c.decodeLossyIntIfPresent(forKey: .contributedDays)
+        createdAt = c.decodeLossyStringIfPresent(forKey: .createdAt)
+        updatedAt = c.decodeLossyStringIfPresent(forKey: .updatedAt)
+    }
 }
 
 struct PoolRefreshStatusDto: Codable {
@@ -1152,6 +1302,13 @@ struct PoolRefreshStatusDto: Codable {
     enum CodingKeys: String, CodingKey {
         case lastRunAt = "last_run_at"
         case status, summary
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lastRunAt = c.decodeLossyStringIfPresent(forKey: .lastRunAt)
+        status = c.decodeLossyStringIfPresent(forKey: .status)
+        summary = c.decodeLossyStringIfPresent(forKey: .summary)
     }
 }
 
@@ -1180,6 +1337,83 @@ struct MyContributionHealthData: Codable {
         case accounts
         case expiryNotices = "expiry_notices"
         case lastRefreshStatus = "last_refresh_status"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userKey = c.decodeLossyStringIfPresent(forKey: .userKey)
+        isVipContributor = c.decodeLossyBoolIfPresent(forKey: .isVipContributor)
+        activeCount = c.decodeLossyIntIfPresent(forKey: .activeCount)
+        totalAccounts = c.decodeLossyIntIfPresent(forKey: .totalAccounts)
+        activePlatforms = try? c.decodeIfPresent([String].self, forKey: .activePlatforms)
+        contributedDays = c.decodeLossyIntIfPresent(forKey: .contributedDays)
+        totalContributions = c.decodeLossyIntIfPresent(forKey: .totalContributions)
+        isAnonymous = c.decodeLossyBoolIfPresent(forKey: .isAnonymous)
+        accounts = try? c.decodeIfPresent([ContributedVipAccountDto].self, forKey: .accounts)
+        expiryNotices = try? c.decodeIfPresent([VipExpiryNoticeDto].self, forKey: .expiryNotices)
+        lastRefreshStatus = try? c.decodeIfPresent(PoolRefreshStatusDto.self, forKey: .lastRefreshStatus)
+    }
+}
+
+struct QrCreateData: Codable {
+    let sessionId: String
+    let platform: String?
+    let qrImage: String?
+    let tip: String?
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case platform
+        case qrImage = "qr_image"
+        case tip
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = c.decodeLossyStringIfPresent(forKey: .sessionId) ?? ""
+        platform = c.decodeLossyStringIfPresent(forKey: .platform)
+        qrImage = c.decodeLossyStringIfPresent(forKey: .qrImage)
+        tip = c.decodeLossyStringIfPresent(forKey: .tip)
+    }
+}
+
+struct QrSavedInfoDto: Codable {
+    let platform: String?
+    let count: Int?
+    let action: String?
+    let accountId: String?
+    let accountLabel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case platform, count, action
+        case accountId = "account_id"
+        case accountLabel = "account_label"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        platform = c.decodeLossyStringIfPresent(forKey: .platform)
+        count = c.decodeLossyIntIfPresent(forKey: .count)
+        action = c.decodeLossyStringIfPresent(forKey: .action)
+        accountId = c.decodeLossyStringIfPresent(forKey: .accountId)
+        accountLabel = c.decodeLossyStringIfPresent(forKey: .accountLabel)
+    }
+}
+
+struct QrPollData: Codable {
+    let status: String
+    let message: String?
+    let saved: QrSavedInfoDto?
+
+    enum CodingKeys: String, CodingKey {
+        case status, message, saved
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = c.decodeLossyStringIfPresent(forKey: .status) ?? ""
+        message = c.decodeLossyStringIfPresent(forKey: .message)
+        saved = try? c.decodeIfPresent(QrSavedInfoDto.self, forKey: .saved)
     }
 }
 

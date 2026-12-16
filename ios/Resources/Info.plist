@@ -38,6 +38,19 @@
 			</array>
 		</dict>
 	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>mqq</string>
+		<string>mqqapi</string>
+		<string>wtloginmqq</string>
+		<string>mqqopensdkapiV2</string>
+		<string>qqmusic</string>
+		<string>weixin</string>
+		<string>wechat</string>
+		<string>orpheus</string>
+		<string>kugou</string>
+		<string>kugouurl</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

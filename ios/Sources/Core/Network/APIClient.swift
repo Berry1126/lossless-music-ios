@@ -187,6 +187,10 @@ actor APIClient {
             for (k, v) in headers {
                 req.setValue(v, forHTTPHeaderField: k)
             }
+            if req.value(forHTTPHeaderField: "Cookie") == nil,
+               let cookie = CookieStore.shared.cookieHeader(for: url) {
+                req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            }
             return req
         }
 
@@ -722,6 +726,25 @@ actor APIClient {
             method: "POST",
             path: "/api/community/toggle-anonymity",
             body: ToggleAnonymityRequest(isAnonymous: isAnonymous)
+        )
+    }
+
+    func createCommunityQr(platform: String) async throws -> QrCreateData {
+        try await request(
+            method: "POST",
+            path: "/api/community/qr/create",
+            queryItems: [URLQueryItem(name: "platform", value: platform)]
+        )
+    }
+
+    func pollCommunityQr(platform: String, sessionId: String) async throws -> QrPollData {
+        try await request(
+            method: "GET",
+            path: "/api/community/qr/poll",
+            queryItems: [
+                URLQueryItem(name: "platform", value: platform),
+                URLQueryItem(name: "session_id", value: sessionId)
+            ]
         )
     }
 
