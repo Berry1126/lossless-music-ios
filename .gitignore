@@ -1,0 +1,10 @@
+.DS_Store
+materials/
+*.apk
+ios/*.xcodeproj
+ios/build/
+DerivedData/
+Payload/
+*.ipa
+*.sha256
+*.xcarchive

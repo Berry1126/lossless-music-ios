@@ -1,0 +1,308 @@
+import SwiftUI
+
+enum SearchSegment: String, CaseIterable, Identifiable {
+    case songs
+    case playlists
+    case artists
+    case parse
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .songs: return L10n.t("歌曲", "楽曲")
+        case .playlists: return L10n.t("歌单", "プレイリスト")
+        case .artists: return L10n.t("歌手", "アーティスト")
+        case .parse: return L10n.t("链接解析", "リンク解析")
+        }
+    }
+}
+
+struct SearchView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var auth: AuthStore
+    @EnvironmentObject private var settings: AppSettings
+
+    @State private var query = ""
+    @State private var selectedPlatform: MusicPlatform = .all
+    @State private var segment: SearchSegment = .songs
+
+    @State private var trackResults: [TrackDto] = []
+    @State private var playlistResults: [CuratedPlaylistDto] = []
+    @State private var artistResults: [ArtistDto] = []
+    @State private var parsedTrack: ParsedTrackData?
+    @State private var historyItems: [SearchHistoryItemDto] = []
+
+    @State private var isSearching = false
+    @State private var errorMessage: String?
+    @State private var sheetTrack: TrackDto?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                Picker(L10n.t("搜索类型", "検索対象"), selection: $segment) {
+                    ForEach(SearchSegment.allCases) { seg in
+                        Text(seg.title).tag(seg)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+
+                if segment != .parse {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(MusicPlatform.allCases) { plat in
+                                Button {
+                                    selectedPlatform = plat
+                                    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        Task { await performSearch() }
+                                    }
+                                } label: {
+                                    Text(plat.displayName)
+                                        .font(.caption.weight(selectedPlatform == plat ? .semibold : .regular))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(selectedPlatform == plat ? Color.accentColor : Color.secondary.opacity(0.14))
+                                        .foregroundColor(selectedPlatform == plat ? .white : .primary)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                }
+
+                if isSearching {
+                    ProgressView(L10n.t("搜索中...", "検索中..."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorMessage = errorMessage {
+                    VStack(spacing: 8) {
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                        Button(L10n.t("重试", "再試行")) {
+                            Task { await performSearch() }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    resultsContent
+                }
+            }
+            .navigationTitle(L10n.t("搜索", "検索"))
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: segment == .parse
+                    ? L10n.t("粘贴歌曲/分享链接或口令...", "楽曲URLや共有テキストを貼り付け...")
+                    : L10n.t("搜索歌曲、歌手、专辑、歌单...", "曲名、アーティスト、アルバム、プレイリストを検索...")
+            )
+            .onSubmit(of: .search) {
+                Task { await performSearch() }
+            }
+            .sheet(item: $sheetTrack) { t in
+                AddToPlaylistSheet(track: t)
+            }
+            .task {
+                if auth.isAuthenticated {
+                    await loadSearchHistory()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var resultsContent: some View {
+        switch segment {
+        case .songs:
+            if trackResults.isEmpty && query.isEmpty {
+                searchHistoryView
+            } else {
+                List {
+                    ForEach(Array(trackResults.enumerated()), id: \.element.id) { idx, track in
+                        TrackRowView(
+                            track: track,
+                            index: idx,
+                            onTap: { player.play(track: track, in: trackResults) },
+                            onAddToPlaylist: { sheetTrack = $0 }
+                        )
+                    }
+                    Color.clear.frame(height: 70).listRowSeparator(.hidden)
+                }
+                .listStyle(.plain)
+            }
+
+        case .playlists:
+            List {
+                ForEach(playlistResults) { pl in
+                    NavigationLink {
+                        RemotePlaylistDetailView(
+                            title: pl.title,
+                            platform: pl.platform ?? "netease",
+                            playlistId: pl.playlistId,
+                            cover: pl.cover
+                        )
+                    } label: {
+                        HStack(spacing: 12) {
+                            ArtworkImage(urlString: pl.cover, size: 54, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(pl.title)
+                                    .font(.body.weight(.medium))
+                                    .lineLimit(2)
+                                HStack(spacing: 6) {
+                                    PlatformBadge(platform: pl.platform)
+                                    if let c = pl.trackCount {
+                                        Text(L10n.t("\(c) 首", "\(c) 曲"))
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    if let creator = pl.creator, !creator.isEmpty {
+                                        Text(creator)
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Color.clear.frame(height: 70).listRowSeparator(.hidden)
+            }
+            .listStyle(.plain)
+
+        case .artists:
+            List {
+                ForEach(artistResults) { artist in
+                    NavigationLink {
+                        ArtistDetailView(artist: artist)
+                    } label: {
+                        HStack(spacing: 12) {
+                            ArtworkImage(urlString: artist.avatar, size: 50, cornerRadius: 25)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(artist.name)
+                                    .font(.body.weight(.medium))
+                                PlatformBadge(platform: artist.platform)
+                            }
+                        }
+                    }
+                }
+                Color.clear.frame(height: 70).listRowSeparator(.hidden)
+            }
+            .listStyle(.plain)
+
+        case .parse:
+            List {
+                if let parsed = parsedTrack {
+                    let dto = parsed.toTrackDto()
+                    Section(L10n.t("解析结果", "解析結果")) {
+                        TrackRowView(
+                            track: dto,
+                            onTap: { player.play(track: dto) },
+                            onAddToPlaylist: { sheetTrack = $0 }
+                        )
+                        if let q = parsed.quality {
+                            LabeledContent(L10n.t("音质", "音質"), value: q.uppercased())
+                        }
+                        if let f = parsed.format {
+                            LabeledContent(L10n.t("格式", "形式"), value: f.uppercased())
+                        }
+                        if let ms = parsed.parseTimeMs {
+                            LabeledContent(L10n.t("耗时", "所要時間"), value: "\(ms) ms")
+                        }
+                    }
+                } else {
+                    Section {
+                        Text(L10n.t("在顶部搜索框粘贴网易云 / QQ音乐 / 酷狗 / 酷我 / B站链接或分享口令后按搜索即可解析。", "上部の検索欄に網易雲 / QQ音楽 / Kugou / Kuwo / Bilibili のリンクまたは共有テキストを貼り付けて検索すると解析されます。"))
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var searchHistoryView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !historyItems.isEmpty {
+                    HStack {
+                        Text(L10n.t("搜索历史", "検索履歴"))
+                            .font(.headline)
+                        Spacer()
+                        Button(L10n.t("清空", "消去")) {
+                            Task {
+                                _ = try? await APIClient.shared.deleteSearchHistory()
+                                historyItems = []
+                            }
+                        }
+                        .font(.caption)
+                    }
+                    .padding(.horizontal)
+
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], alignment: .leading, spacing: 8) {
+                        ForEach(historyItems) { item in
+                            Button {
+                                query = item.keyword
+                                Task { await performSearch() }
+                            } label: {
+                                Text(item.keyword)
+                                    .font(.subheadline)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(Color(.secondarySystemBackground))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal)
+                } else {
+                    Text(L10n.t("输入关键词开始搜索多平台无损音乐", "キーワードを入力して各プラットフォームのロスレス楽曲を検索"))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, 60)
+                }
+            }
+            .padding(.top, 12)
+        }
+    }
+
+    private func loadSearchHistory() async {
+        if let res = try? await APIClient.shared.searchHistory() {
+            historyItems = res.items
+        }
+    }
+
+    private func performSearch() async {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        isSearching = true
+        errorMessage = nil
+        defer { isSearching = false }
+
+        do {
+            switch segment {
+            case .songs:
+                let res = try await APIClient.shared.searchMusic(query: trimmed, platform: selectedPlatform.rawValue, limit: 40)
+                trackResults = res.items
+            case .playlists:
+                let res = try await APIClient.shared.searchPlaylists(query: trimmed, platform: selectedPlatform.rawValue, limit: 30)
+                playlistResults = res.items
+            case .artists:
+                let res = try await APIClient.shared.searchArtists(query: trimmed, platform: selectedPlatform.rawValue, limit: 30)
+                artistResults = res.items
+            case .parse:
+                parsedTrack = try await APIClient.shared.parseLink(text: trimmed, preferredQuality: settings.preferredPlayQuality)
+            }
+            if auth.isAuthenticated {
+                await loadSearchHistory()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

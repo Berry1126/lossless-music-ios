@@ -1,0 +1,69 @@
+name: Build Unsigned iOS IPA
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: |
+          cd ios
+          xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild \
+            -project ios/LosslessMusic.xcodeproj \
+            -scheme LosslessMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          IPA_NAME="LosslessMusic-${TAG}-unsigned.ipa"
+          APP_PATH="build/Build/Products/Release-iphoneos/LosslessMusic.app"
+          test -d "$APP_PATH"
+          rm -rf Payload "$IPA_NAME" "${IPA_NAME}.sha256"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          rm -rf Payload/LosslessMusic.app/_CodeSignature
+          zip -r -y "$IPA_NAME" Payload
+          shasum -a 256 "$IPA_NAME" > "${IPA_NAME}.sha256"
+          ls -lh "$IPA_NAME" "${IPA_NAME}.sha256"
+
+      - name: Upload IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          IPA_NAME="LosslessMusic-${TAG}-unsigned.ipa"
+          gh release upload "$TAG" "$IPA_NAME" "${IPA_NAME}.sha256" --clobber
