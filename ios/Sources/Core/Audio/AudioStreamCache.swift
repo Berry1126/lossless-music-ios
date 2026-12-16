@@ -86,34 +86,58 @@ final class AudioStreamCache: ObservableObject {
         formatByteSize(totalCacheBytes)
     }
 
+    private static let cacheDirectory: URL = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = caches.appendingPathComponent("AudioStreamCache", isDirectory: true)
+        var dirURL = dir
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dirURL.setResourceValues(values)
+        return dir
+    }()
+
     private let cacheDir: URL
     private let maxCacheBytes: Int64 = 400 * 1024 * 1024
     private let downloader = StreamDownloadDelegate()
     private var inFlightTasks: [String: Task<URL?, Never>] = [:]
 
     private init() {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        self.cacheDir = caches.appendingPathComponent("AudioStreamCache", isDirectory: true)
-        var dirURL = self.cacheDir
-        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? dirURL.setResourceValues(values)
+        self.cacheDir = Self.cacheDirectory
         refreshCacheSize()
     }
 
-    private func hashPrefix(trackKey: String, quality: String) -> String {
+    nonisolated private static func hashPrefix(trackKey: String, quality: String) -> String {
         let input = "\(trackKey)_\(quality.lowercased())"
         let digest = SHA256.hash(data: Data(input.utf8))
         let hex = digest.map { String(format: "%02x", $0) }.joined()
         return String(hex.prefix(32))
     }
 
-    func cachedFileURL(trackKey: String, quality: String) -> URL? {
+    nonisolated static func cacheDestinationURL(trackKey: String, quality: String, ext: String) -> URL? {
         let trimmedKey = trackKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return nil }
         let prefix = hashPrefix(trackKey: trimmedKey, quality: quality)
+        let safeExt = ext.trimmingCharacters(in: CharacterSet.alphanumerics.inverted).lowercased()
+        let finalExt = safeExt.isEmpty ? "flac" : safeExt
+        return cacheDirectory.appendingPathComponent("\(prefix).\(finalExt)")
+    }
+
+    func commitCompletedCacheFile(at url: URL, trackKey: String, quality: String) {
+        var destVar = url
+        var res = URLResourceValues()
+        res.contentModificationDate = Date()
+        try? destVar.setResourceValues(res)
+        let prefix = Self.hashPrefix(trackKey: trackKey.trimmingCharacters(in: .whitespacesAndNewlines), quality: quality)
+        pruneLRUIfNeeded(preserving: prefix)
+        refreshCacheSize()
+    }
+
+    func cachedFileURL(trackKey: String, quality: String) -> URL? {
+        let trimmedKey = trackKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else { return nil }
+        let prefix = Self.hashPrefix(trackKey: trimmedKey, quality: quality)
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: cacheDir,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
@@ -147,7 +171,7 @@ final class AudioStreamCache: ObservableObject {
             return existing
         }
 
-        let prefix = hashPrefix(trackKey: trimmedKey, quality: quality)
+        let prefix = Self.hashPrefix(trackKey: trimmedKey, quality: quality)
         if let existingTask = inFlightTasks[prefix] {
             return await existingTask.value
         }

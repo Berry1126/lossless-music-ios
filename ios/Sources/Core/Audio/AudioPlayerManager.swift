@@ -76,11 +76,12 @@ final class AudioPlayerManager: ObservableObject {
     private var loadedRangesObserver: NSKeyValueObservation?
 
     private var playTask: Task<Void, Never>?
-    private var currentTrackCacheTask: Task<Void, Never>?
     private var nextTrackPrefetchTask: Task<Void, Never>?
 
     private var remainingCandidates: [StreamCandidate] = []
     private var activeStreamCandidate: StreamCandidate?
+    private var activeProxySessionId: String?
+    private var cachedLocalURLForCurrentTrack: URL?
     private var pendingResumeTime: Double = 0
     private var isSeeking: Bool = false
     private var seekGeneration: Int = 0
@@ -302,8 +303,11 @@ final class AudioPlayerManager: ObservableObject {
 
     func stop() {
         playTask?.cancel()
-        currentTrackCacheTask?.cancel()
         nextTrackPrefetchTask?.cancel()
+        if let sid = activeProxySessionId {
+            activeProxySessionId = nil
+            LocalStreamingProxy.shared.cancelSession(id: sid)
+        }
         cleanupPlayer()
         seekGeneration += 1
         isSeeking = false
@@ -321,6 +325,7 @@ final class AudioPlayerManager: ObservableObject {
         lastLyricIndex = nil
         remainingCandidates = []
         activeStreamCandidate = nil
+        cachedLocalURLForCurrentTrack = nil
         pendingResumeTime = 0
         prefetchedNextTrackId = nil
         upcomingShuffleIndex = nil
@@ -371,9 +376,29 @@ final class AudioPlayerManager: ObservableObject {
         let clamped = max(0, min(seconds, duration > 0 ? duration : seconds))
         seekGeneration += 1
         let gen = seekGeneration
-        isSeeking = true
         currentTime = clamped
         syncCurrentLyricLine(at: clamped, forceUpdateNowPlaying: true)
+
+        if !isPlayingFromCache,
+           let localURL = cachedLocalURLForCurrentTrack,
+           let track = currentTrack {
+            if let sid = activeProxySessionId {
+                activeProxySessionId = nil
+                LocalStreamingProxy.shared.cancelSession(id: sid)
+            }
+            let wasPlaying = isPlaying
+            isPlayingFromCache = true
+            pendingResumeTime = clamped
+            Task {
+                await startAVPlayer(with: localURL, headers: [:], track: track)
+                if !wasPlaying {
+                    pause()
+                }
+            }
+            return
+        }
+
+        isSeeking = true
         let cm = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
@@ -399,15 +424,22 @@ final class AudioPlayerManager: ObservableObject {
     private func handlePlaybackStalled() {
         guard let track = currentTrack else { return }
         if !isPlayingFromCache,
-           let cachedURL = AudioStreamCache.shared.cachedFileURL(trackKey: track.effectiveTrackKey, quality: activeQuality) {
-            hotSwapToCachedFile(cachedURL, for: track)
+           let cachedURL = cachedLocalURLForCurrentTrack ?? AudioStreamCache.shared.cachedFileURL(trackKey: track.effectiveTrackKey, quality: activeQuality) {
+            if let sid = activeProxySessionId {
+                activeProxySessionId = nil
+                LocalStreamingProxy.shared.cancelSession(id: sid)
+            }
+            let resumeAt = currentTime
+            let wasPlaying = isPlaying
+            isPlayingFromCache = true
+            pendingResumeTime = resumeAt
+            Task {
+                await startAVPlayer(with: cachedURL, headers: [:], track: track)
+                if !wasPlaying {
+                    pause()
+                }
+            }
             return
-        }
-        if AppSettings.shared.aggressivePrebufferEnabled,
-           currentTrackCacheTask == nil,
-           !isPlayingFromCache,
-           let candidate = activeStreamCandidate {
-            launchCurrentTrackCache(candidate: candidate, track: track, quality: activeQuality, immediate: true)
         }
         if isPlaying {
             player?.play()
@@ -417,10 +449,12 @@ final class AudioPlayerManager: ObservableObject {
     private func startCurrentTrack(qualityOverride: String? = nil, resumeAt: Double = 0) {
         guard let track = currentTrack else { return }
         playTask?.cancel()
-        currentTrackCacheTask?.cancel()
-        currentTrackCacheTask = nil
         nextTrackPrefetchTask?.cancel()
         nextTrackPrefetchTask = nil
+        if let sid = activeProxySessionId {
+            activeProxySessionId = nil
+            LocalStreamingProxy.shared.cancelSession(id: sid)
+        }
         cleanupPlayer()
 
         errorMessage = nil
@@ -440,6 +474,7 @@ final class AudioPlayerManager: ObservableObject {
         lastLyricIndex = nil
         remainingCandidates = []
         activeStreamCandidate = nil
+        cachedLocalURLForCurrentTrack = nil
         didTriggerNextPrefetchForCurrent = false
         prefetchedNextTrackId = nil
 
@@ -573,16 +608,77 @@ final class AudioPlayerManager: ObservableObject {
         let first = candidates[0]
         remainingCandidates = Array(candidates.dropFirst())
         activeStreamCandidate = first
-        await startAVPlayer(with: first.url, headers: first.headers, track: track)
+        await playCandidate(first, for: track)
+    }
+
+    private func playCandidate(_ candidate: StreamCandidate, for track: TrackDto) async {
+        if let sid = activeProxySessionId {
+            activeProxySessionId = nil
+            LocalStreamingProxy.shared.cancelSession(id: sid)
+        }
+        cachedLocalURLForCurrentTrack = nil
+
+        if AppSettings.shared.aggressivePrebufferEnabled {
+            let trackId = track.id
+            let proxyResult = await LocalStreamingProxy.shared.startSession(
+                remoteURL: candidate.url,
+                headers: candidate.headers,
+                trackKey: track.effectiveTrackKey,
+                quality: activeQuality,
+                ext: candidate.ext,
+                onProgress: { [weak self] downloaded, total in
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.currentTrack?.id == trackId, total > 0 else { return }
+                        let pct = min(1.0, max(0.0, Double(downloaded) / Double(total)))
+                        if self.duration > 0 {
+                            self.bufferedTime = max(self.bufferedTime, self.duration * pct)
+                        }
+                        if pct >= 0.85, !self.didTriggerNextPrefetchForCurrent {
+                            self.scheduleNextTrackPrefetchIfReady(for: track)
+                        }
+                    }
+                },
+                onCached: { [weak self] finalURL in
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.currentTrack?.id == trackId else { return }
+                        self.cachedLocalURLForCurrentTrack = finalURL
+                        if self.duration > 0 {
+                            self.bufferedTime = self.duration
+                        }
+                        if !self.didTriggerNextPrefetchForCurrent {
+                            self.scheduleNextTrackPrefetchIfReady(for: track)
+                        }
+                    }
+                }
+            )
+
+            if Task.isCancelled || currentTrack?.id != track.id {
+                if let sid = proxyResult?.sessionId {
+                    LocalStreamingProxy.shared.cancelSession(id: sid)
+                }
+                return
+            }
+
+            if let proxy = proxyResult {
+                activeProxySessionId = proxy.sessionId
+                await startAVPlayer(with: proxy.localURL, headers: [:], track: track)
+                return
+            }
+        }
+
+        await startAVPlayer(with: candidate.url, headers: candidate.headers, track: track)
     }
 
     private func startAVPlayer(with url: URL, headers: [String: String], track: TrackDto) async {
         configureAudioSession()
-        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        var options: [String: Any] = [:]
+        if url.isFileURL {
+            options[AVURLAssetPreferPreciseDurationAndTimingKey] = true
+        }
         if !headers.isEmpty {
             options["AVURLAssetHTTPHeaderFieldsKey"] = headers
         }
-        let asset = AVURLAsset(url: url, options: options)
+        let asset = AVURLAsset(url: url, options: options.isEmpty ? nil : options)
         await startAVPlayer(withAsset: asset, track: track)
     }
 
@@ -622,11 +718,15 @@ final class AudioPlayerManager: ObservableObject {
                     self.schedulePrebuffering(for: track, quality: self.activeQuality)
 
                 case .failed:
+                    if let sid = self.activeProxySessionId {
+                        self.activeProxySessionId = nil
+                        LocalStreamingProxy.shared.cancelSession(id: sid)
+                    }
                     if !self.remainingCandidates.isEmpty, self.currentTrack?.id == track.id {
                         let nextCandidate = self.remainingCandidates.removeFirst()
                         self.activeStreamCandidate = nextCandidate
                         self.pendingResumeTime = max(self.pendingResumeTime, self.currentTime)
-                        await self.startAVPlayer(with: nextCandidate.url, headers: nextCandidate.headers, track: track)
+                        await self.playCandidate(nextCandidate, for: track)
                         return
                     }
                     self.isLoading = false
@@ -714,62 +814,8 @@ final class AudioPlayerManager: ObservableObject {
     private func schedulePrebuffering(for track: TrackDto, quality: String) {
         guard AppSettings.shared.aggressivePrebufferEnabled else { return }
 
-        if isPlayingFromCache {
+        if isPlayingFromCache || cachedLocalURLForCurrentTrack != nil {
             scheduleNextTrackPrefetchIfReady(for: track)
-            return
-        }
-
-        if let candidate = activeStreamCandidate {
-            launchCurrentTrackCache(candidate: candidate, track: track, quality: quality, immediate: false)
-        }
-    }
-
-    private func launchCurrentTrackCache(candidate: StreamCandidate, track: TrackDto, quality: String, immediate: Bool) {
-        currentTrackCacheTask?.cancel()
-        currentTrackCacheTask = Task { [weak self] in
-            guard let self = self else { return }
-            if !immediate {
-                for _ in 0..<10 {
-                    if Task.isCancelled { return }
-                    if self.bufferedTime - self.currentTime >= 15 || self.isBuffering {
-                        break
-                    }
-                    try? await Task.sleep(nanoseconds: 350_000_000)
-                }
-            }
-            if Task.isCancelled || self.currentTrack?.id != track.id || self.isPlayingFromCache {
-                return
-            }
-            guard let cachedURL = await AudioStreamCache.shared.prefetch(
-                url: candidate.url,
-                headers: candidate.headers,
-                trackKey: track.effectiveTrackKey,
-                quality: quality,
-                ext: candidate.ext
-            ) else {
-                return
-            }
-            guard !Task.isCancelled, self.currentTrack?.id == track.id, !self.isPlayingFromCache else {
-                return
-            }
-            let remainingUnbuffered = self.duration > 0 ? (self.duration - self.bufferedTime) : 0
-            if self.isBuffering || remainingUnbuffered > 20 {
-                self.hotSwapToCachedFile(cachedURL, for: track)
-            }
-        }
-    }
-
-    private func hotSwapToCachedFile(_ cachedURL: URL, for track: TrackDto) {
-        guard currentTrack?.id == track.id, !isPlayingFromCache else { return }
-        let resumeAt = currentTime
-        let wasPlaying = isPlaying
-        isPlayingFromCache = true
-        pendingResumeTime = resumeAt
-        Task {
-            await startAVPlayer(with: cachedURL, headers: [:], track: track)
-            if !wasPlaying {
-                pause()
-            }
         }
     }
 

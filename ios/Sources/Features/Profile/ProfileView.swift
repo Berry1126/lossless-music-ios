@@ -96,7 +96,7 @@ struct ProfileView: View {
                 }
 
                 Section(L10n.t("关于", "アプリ情報")) {
-                    LabeledContent(L10n.t("版本", "バージョン"), value: "1.0.2 (46)")
+                    LabeledContent(L10n.t("版本", "バージョン"), value: "1.0.3 (46)")
                 }
 
                 if auth.isAuthenticated {
