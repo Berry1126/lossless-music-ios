@@ -251,7 +251,7 @@ struct FavoritesListView: View {
                         .foregroundColor(.accentColor)
                 }
             }
-            ForEach(Array(auth.favoriteTracks.enumerated()), id: \.element.id) { idx, track in
+            ForEach(Array(auth.favoriteTracks.enumerated()), id: \.offset) { idx, track in
                 TrackRowView(
                     track: track,
                     index: idx,
@@ -259,6 +259,7 @@ struct FavoritesListView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .navigationTitle(L10n.t("我喜欢的音乐", "お気に入り"))
@@ -284,7 +285,7 @@ struct PlayHistoryView: View {
 
     var body: some View {
         List {
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
                 TrackRowView(
                     track: track,
                     index: idx,
@@ -301,6 +302,7 @@ struct PlayHistoryView: View {
                     tracks.remove(atOffsets: offsets)
                 }
             }
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .navigationTitle(L10n.t("最近播放", "再生履歴"))

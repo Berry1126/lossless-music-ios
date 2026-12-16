@@ -12,6 +12,7 @@ final class AppSettings: ObservableObject {
         static let showTranslatedLyrics = "dlmusic.showTranslatedLyrics"
         static let lockScreenLyricsEnabled = "dlmusic.lockScreenLyricsEnabled"
         static let miniPlayerLyricsEnabled = "dlmusic.miniPlayerLyricsEnabled"
+        static let aggressivePrebufferEnabled = "dlmusic.aggressivePrebufferEnabled"
         static let appLanguage = L10n.storageKey
     }
 
@@ -53,6 +54,15 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(miniPlayerLyricsEnabled, forKey: Keys.miniPlayerLyricsEnabled) }
     }
 
+    @Published var aggressivePrebufferEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(aggressivePrebufferEnabled, forKey: Keys.aggressivePrebufferEnabled)
+            if !aggressivePrebufferEnabled {
+                AudioStreamCache.shared.cancelAllPrefetches()
+            }
+        }
+    }
+
     @Published var appLanguage: AppLanguage {
         didSet { UserDefaults.standard.set(appLanguage.rawValue, forKey: Keys.appLanguage) }
     }
@@ -81,6 +91,11 @@ final class AppSettings: ObservableObject {
             self.miniPlayerLyricsEnabled = true
         } else {
             self.miniPlayerLyricsEnabled = UserDefaults.standard.bool(forKey: Keys.miniPlayerLyricsEnabled)
+        }
+        if UserDefaults.standard.object(forKey: Keys.aggressivePrebufferEnabled) == nil {
+            self.aggressivePrebufferEnabled = true
+        } else {
+            self.aggressivePrebufferEnabled = UserDefaults.standard.bool(forKey: Keys.aggressivePrebufferEnabled)
         }
         let savedLang = UserDefaults.standard.string(forKey: Keys.appLanguage) ?? AppLanguage.system.rawValue
         self.appLanguage = AppLanguage(rawValue: savedLang) ?? .system

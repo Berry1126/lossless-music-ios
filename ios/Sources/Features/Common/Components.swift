@@ -1,5 +1,63 @@
 import SwiftUI
 
+extension Color {
+    init?(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var int: UInt64 = 0
+        guard Scanner(string: cleaned).scanHexInt64(&int) else { return nil }
+        let r, g, b, a: UInt64
+        switch cleaned.count {
+        case 6:
+            (r, g, b, a) = ((int >> 16) & 0xFF, (int >> 8) & 0xFF, int & 0xFF, 255)
+        case 8:
+            (a, r, g, b) = ((int >> 24) & 0xFF, (int >> 16) & 0xFF, (int >> 8) & 0xFF, int & 0xFF)
+        default:
+            return nil
+        }
+        self.init(
+            .sRGB,
+            red: Double(r) / 255.0,
+            green: Double(g) / 255.0,
+            blue: Double(b) / 255.0,
+            opacity: Double(a) / 255.0
+        )
+    }
+}
+
+struct EmptyStateView: View {
+    let systemImage: String
+    let title: String
+    var subtitle: String? = nil
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 38, weight: .light))
+                .foregroundColor(.secondary.opacity(0.65))
+            Text(title)
+                .font(.headline)
+                .foregroundColor(.primary)
+                .multilineTextAlignment(.center)
+            if let subtitle = subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            if let actionTitle = actionTitle, let action = action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 4)
+            }
+        }
+        .padding(.horizontal, 32)
+        .padding(.vertical, 40)
+        .frame(maxWidth: .infinity)
+    }
+}
+
 struct ArtworkImage: View {
     let urlString: String?
     var size: CGFloat = 52
@@ -104,10 +162,17 @@ struct TrackRowView: View {
         Button(action: onTap) {
             HStack(spacing: 12) {
                 if let index = index {
-                    Text("\(index + 1)")
-                        .font(.subheadline.monospacedDigit().weight(.semibold))
-                        .foregroundColor(isCurrent ? .accentColor : .secondary)
-                        .frame(width: 24, alignment: .center)
+                    if isCurrent {
+                        Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.accentColor)
+                            .frame(width: 24, alignment: .center)
+                    } else {
+                        Text("\(index + 1)")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, alignment: .center)
+                    }
                 }
 
                 ArtworkImage(urlString: track.cover, size: 48, cornerRadius: 8)
@@ -201,6 +266,12 @@ struct TrackRowView: View {
                     }
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isCurrent ? Color.accentColor.opacity(0.08) : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -221,15 +292,25 @@ struct MiniPlayerBar: View {
 
             VStack(spacing: 0) {
                 GeometryReader { geo in
-                    let pct = player.duration > 0 ? min(1, max(0, player.currentTime / player.duration)) : 0
-                    Rectangle()
-                        .fill(Color.accentColor)
-                        .frame(width: geo.size.width * pct, height: 2)
+                    let dur = max(player.duration, 0)
+                    let playedPct = dur > 0 ? min(1, max(0, player.currentTime / dur)) : 0
+                    let bufferedPct = dur > 0 ? min(1, max(playedPct, player.bufferedTime / dur)) : 0
+                    ZStack(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color.secondary.opacity(0.16))
+                        Rectangle()
+                            .fill(Color.accentColor.opacity(0.28))
+                            .frame(width: geo.size.width * bufferedPct)
+                        Rectangle()
+                            .fill(Color.accentColor)
+                            .frame(width: geo.size.width * playedPct)
+                    }
+                    .frame(height: 2.5)
                 }
-                .frame(height: 2)
+                .frame(height: 2.5)
 
                 HStack(spacing: 12) {
-                    ArtworkImage(urlString: track.cover, size: 42, cornerRadius: 6)
+                    ArtworkImage(urlString: track.cover, size: 42, cornerRadius: 8)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(primaryLine)
@@ -247,9 +328,9 @@ struct MiniPlayerBar: View {
 
                     Spacer()
 
-                    if player.isLoading {
+                    if player.isLoading || player.isBuffering {
                         ProgressView()
-                            .frame(width: 32, height: 32)
+                            .frame(width: 34, height: 34)
                     } else {
                         Button {
                             player.togglePlayPause()
@@ -269,16 +350,29 @@ struct MiniPlayerBar: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.vertical, 9)
             }
             .background(.ultraThinMaterial)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
+            .contentShape(Rectangle())
             .onTapGesture {
                 showFullPlayer = true
             }
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onEnded { value in
+                        if value.translation.height < -28 && abs(value.translation.height) > abs(value.translation.width) {
+                            showFullPlayer = true
+                        }
+                    }
+            )
         }
     }
 }

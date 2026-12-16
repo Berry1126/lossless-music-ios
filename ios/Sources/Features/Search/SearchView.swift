@@ -34,6 +34,7 @@ struct SearchView: View {
     @State private var historyItems: [SearchHistoryItemDto] = []
 
     @State private var isSearching = false
+    @State private var hasSearched = false
     @State private var errorMessage: String?
     @State private var sheetTrack: TrackDto?
 
@@ -100,6 +101,11 @@ struct SearchView: View {
             .onSubmit(of: .search) {
                 Task { await performSearch() }
             }
+            .onChange(of: segment) { _ in
+                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Task { await performSearch() }
+                }
+            }
             .sheet(item: $sheetTrack) { t in
                 AddToPlaylistSheet(track: t)
             }
@@ -117,9 +123,16 @@ struct SearchView: View {
         case .songs:
             if trackResults.isEmpty && query.isEmpty {
                 searchHistoryView
+            } else if trackResults.isEmpty && hasSearched {
+                EmptyStateView(
+                    systemImage: "music.magnifyingglass",
+                    title: L10n.t("未找到相关歌曲", "該当する楽曲が見つかりません"),
+                    subtitle: L10n.t("尝试更换关键词或切换全平台搜索", "別のキーワードや全プラットフォーム検索をお試しください")
+                )
+                .frame(maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(Array(trackResults.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(Array(trackResults.enumerated()), id: \.offset) { idx, track in
                         TrackRowView(
                             track: track,
                             index: idx,
@@ -127,69 +140,85 @@ struct SearchView: View {
                             onAddToPlaylist: { sheetTrack = $0 }
                         )
                     }
-                    Color.clear.frame(height: 70).listRowSeparator(.hidden)
+                    Color.clear.frame(height: 80).listRowSeparator(.hidden)
                 }
                 .listStyle(.plain)
             }
 
         case .playlists:
-            List {
-                ForEach(playlistResults) { pl in
-                    NavigationLink {
-                        RemotePlaylistDetailView(
-                            title: pl.title,
-                            platform: pl.platform ?? "netease",
-                            playlistId: pl.playlistId,
-                            cover: pl.cover
-                        )
-                    } label: {
-                        HStack(spacing: 12) {
-                            ArtworkImage(urlString: pl.cover, size: 54, cornerRadius: 8)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(pl.title)
-                                    .font(.body.weight(.medium))
-                                    .lineLimit(2)
-                                HStack(spacing: 6) {
-                                    PlatformBadge(platform: pl.platform)
-                                    if let c = pl.trackCount {
-                                        Text(L10n.t("\(c) 首", "\(c) 曲"))
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    if let creator = pl.creator, !creator.isEmpty {
-                                        Text(creator)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
+            if playlistResults.isEmpty && hasSearched {
+                EmptyStateView(
+                    systemImage: "music.note.list",
+                    title: L10n.t("未找到相关歌单", "該当するプレイリストが見つかりません")
+                )
+                .frame(maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(playlistResults) { pl in
+                        NavigationLink {
+                            RemotePlaylistDetailView(
+                                title: pl.title,
+                                platform: pl.platform ?? "netease",
+                                playlistId: pl.playlistId,
+                                cover: pl.cover
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkImage(urlString: pl.cover, size: 54, cornerRadius: 8)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(pl.title)
+                                        .font(.body.weight(.medium))
+                                        .lineLimit(2)
+                                    HStack(spacing: 6) {
+                                        PlatformBadge(platform: pl.platform)
+                                        if let c = pl.trackCount {
+                                            Text(L10n.t("\(c) 首", "\(c) 曲"))
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        if let creator = pl.creator, !creator.isEmpty {
+                                            Text(creator)
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    Color.clear.frame(height: 80).listRowSeparator(.hidden)
                 }
-                Color.clear.frame(height: 70).listRowSeparator(.hidden)
+                .listStyle(.plain)
             }
-            .listStyle(.plain)
 
         case .artists:
-            List {
-                ForEach(artistResults) { artist in
-                    NavigationLink {
-                        ArtistDetailView(artist: artist)
-                    } label: {
-                        HStack(spacing: 12) {
-                            ArtworkImage(urlString: artist.avatar, size: 50, cornerRadius: 25)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(artist.name)
-                                    .font(.body.weight(.medium))
-                                PlatformBadge(platform: artist.platform)
+            if artistResults.isEmpty && hasSearched {
+                EmptyStateView(
+                    systemImage: "person.wave.2",
+                    title: L10n.t("未找到相关歌手", "該当するアーティストが見つかりません")
+                )
+                .frame(maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(artistResults) { artist in
+                        NavigationLink {
+                            ArtistDetailView(artist: artist)
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkImage(urlString: artist.avatar, size: 50, cornerRadius: 25)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(artist.name)
+                                        .font(.body.weight(.medium))
+                                    PlatformBadge(platform: artist.platform)
+                                }
                             }
                         }
                     }
+                    Color.clear.frame(height: 80).listRowSeparator(.hidden)
                 }
-                Color.clear.frame(height: 70).listRowSeparator(.hidden)
+                .listStyle(.plain)
             }
-            .listStyle(.plain)
 
         case .parse:
             List {
@@ -281,6 +310,7 @@ struct SearchView: View {
         guard !trimmed.isEmpty else { return }
 
         isSearching = true
+        hasSearched = true
         errorMessage = nil
         defer { isSearching = false }
 

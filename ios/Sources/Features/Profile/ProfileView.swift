@@ -3,6 +3,7 @@ import SwiftUI
 struct ProfileView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
+    @ObservedObject private var streamCache = AudioStreamCache.shared
 
     @State private var showAuthSheet = false
     @State private var profileBundle: UserProfileBundle?
@@ -65,6 +66,7 @@ struct ProfileView: View {
                     Toggle(L10n.t("迷你播放器显示实时歌词", "ミニプレイヤーにリアルタイム歌詞表示"), isOn: $settings.miniPlayerLyricsEnabled)
                     Toggle(L10n.t("歌词显示译文/音译", "歌詞の翻訳・ルビを表示"), isOn: $settings.showTranslatedLyrics)
                     Toggle(L10n.t("同步云端播放状态", "クラウド再生状態を同期"), isOn: $settings.autoSyncPlaybackState)
+                    Toggle(L10n.t("提前缓冲与预加载下一首", "再生中の先読みバッファと次曲プリロード"), isOn: $settings.aggressivePrebufferEnabled)
                 }
 
                 Section(L10n.t("界面语言", "言語設定")) {
@@ -94,6 +96,11 @@ struct ProfileView: View {
                             statusMessage = L10n.t("已刷新", "更新しました")
                         }
                     }
+                    LabeledContent(L10n.t("流媒体音频缓存", "ストリームキャッシュ"), value: streamCache.formattedCacheSize)
+                    Button(L10n.t("清空流媒体缓存", "ストリームキャッシュを消去"), role: .destructive) {
+                        streamCache.clearCache()
+                        statusMessage = L10n.t("已清空流媒体缓存", "ストリームキャッシュを消去しました")
+                    }
                 }
 
                 if let statusMessage = statusMessage {
@@ -105,7 +112,7 @@ struct ProfileView: View {
                 }
 
                 Section(L10n.t("关于", "アプリ情報")) {
-                    LabeledContent(L10n.t("版本", "バージョン"), value: "1.0.0 (46)")
+                    LabeledContent(L10n.t("版本", "バージョン"), value: "1.0.1 (46)")
                 }
 
                 if auth.isAuthenticated {
@@ -132,6 +139,7 @@ struct ProfileView: View {
                 }
             }
             .task {
+                streamCache.refreshCacheSize()
                 if auth.isAuthenticated {
                     profileBundle = try? await APIClient.shared.userProfile()
                 }

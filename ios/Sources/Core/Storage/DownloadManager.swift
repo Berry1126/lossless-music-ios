@@ -1,15 +1,151 @@
 import Foundation
 
+struct ActiveDownloadInfo: Identifiable {
+    let id: String
+    let trackKey: String
+    let title: String
+    let artist: String
+    let quality: String
+    var progress: Double
+}
+
+private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDelegate {
+    private struct Entry {
+        let onProgress: (Double) -> Void
+        let completion: (Result<URL, Error>) -> Void
+        var lastReportTime: TimeInterval
+    }
+
+    private var entries: [Int: Entry] = [:]
+    private let lock = NSLock()
+    private var session: URLSession!
+
+    override init() {
+        super.init()
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 300
+        config.httpMaximumConnectionsPerHost = 4
+        self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }
+
+    func download(
+        request: URLRequest,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let holder = DownloadTaskHolder()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = self.session.downloadTask(with: request)
+                holder.task = task
+                self.lock.lock()
+                self.entries[task.taskIdentifier] = Entry(
+                    onProgress: onProgress,
+                    completion: { result in
+                        continuation.resume(with: result)
+                    },
+                    lastReportTime: 0
+                )
+                self.lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            holder.task?.cancel()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let now = Date().timeIntervalSinceReferenceDate
+        lock.lock()
+        guard var entry = entries[downloadTask.taskIdentifier] else {
+            lock.unlock()
+            return
+        }
+        guard now - entry.lastReportTime >= 0.12 else {
+            lock.unlock()
+            return
+        }
+        entry.lastReportTime = now
+        entries[downloadTask.taskIdentifier] = entry
+        let callback = entry.onProgress
+        lock.unlock()
+
+        let pct: Double
+        if totalBytesExpectedToWrite > 0 {
+            pct = min(0.99, max(0.01, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+        } else {
+            pct = min(0.95, 0.1 + Double(totalBytesWritten % 1_000_000) / 1_200_000.0)
+        }
+        callback(pct)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let code = http.statusCode
+            finish(
+                taskId: downloadTask.taskIdentifier,
+                result: .failure(APIError.httpStatus(code, L10n.t("下载失败 (HTTP \(code))", "ダウンロード失敗 (HTTP \(code))")))
+            )
+            return
+        }
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".part")
+        do {
+            try? FileManager.default.removeItem(at: tempURL)
+            try FileManager.default.moveItem(at: location, to: tempURL)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            if size < 1024 {
+                try? FileManager.default.removeItem(at: tempURL)
+                finish(
+                    taskId: downloadTask.taskIdentifier,
+                    result: .failure(APIError.server(L10n.t("下载文件内容过小", "ダウンロードファイルサイズが小さすぎます")))
+                )
+                return
+            }
+            finish(taskId: downloadTask.taskIdentifier, result: .success(tempURL))
+        } catch {
+            finish(taskId: downloadTask.taskIdentifier, result: .failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error = error {
+            finish(taskId: task.taskIdentifier, result: .failure(error))
+        } else {
+            finish(taskId: task.taskIdentifier, result: .failure(APIError.invalidResponse))
+        }
+    }
+
+    private func finish(taskId: Int, result: Result<URL, Error>) {
+        lock.lock()
+        let entry = entries.removeValue(forKey: taskId)
+        lock.unlock()
+        entry?.completion(result)
+    }
+}
+
+private final class DownloadTaskHolder: @unchecked Sendable {
+    var task: URLSessionDownloadTask?
+}
+
 @MainActor
 final class DownloadManager: ObservableObject {
     static let shared = DownloadManager()
 
     @Published private(set) var downloadedFiles: [LocalAudioFile] = []
     @Published private(set) var activeProgress: [String: Double] = [:]
+    @Published private(set) var activeDownloads: [String: ActiveDownloadInfo] = [:]
     @Published var lastError: String?
 
     private let downloadsDir: URL
     private let indexFileURL: URL
+    private let worker = ChunkedFileDownloadWorker()
     private var activeTasks: [String: Task<Void, Never>] = [:]
 
     private init() {
@@ -44,18 +180,29 @@ final class DownloadManager: ObservableObject {
         let key = track.effectiveTrackKey
         guard activeTasks[key] == nil else { return }
         activeProgress[key] = 0.01
+        activeDownloads[key] = ActiveDownloadInfo(
+            id: key,
+            trackKey: key,
+            title: track.title,
+            artist: track.displayArtist,
+            quality: quality,
+            progress: 0.01
+        )
         lastError = nil
 
         let task = Task { [weak self] in
             guard let self = self else { return }
             defer {
                 self.activeProgress.removeValue(forKey: key)
+                self.activeDownloads.removeValue(forKey: key)
                 self.activeTasks.removeValue(forKey: key)
             }
             do {
                 try await self.performDownload(track: track, quality: quality)
             } catch {
-                self.lastError = L10n.t("下载「\(track.title)」失败: \(error.localizedDescription)", "「\(track.title)」のダウンロードに失敗: \(error.localizedDescription)")
+                if !Task.isCancelled {
+                    self.lastError = L10n.t("下载「\(track.title)」失败: \(error.localizedDescription)", "「\(track.title)」のダウンロードに失敗: \(error.localizedDescription)")
+                }
             }
         }
         activeTasks[key] = task
@@ -65,6 +212,7 @@ final class DownloadManager: ObservableObject {
         activeTasks[trackKey]?.cancel()
         activeTasks.removeValue(forKey: trackKey)
         activeProgress.removeValue(forKey: trackKey)
+        activeDownloads.removeValue(forKey: trackKey)
     }
 
     func delete(_ file: LocalAudioFile) {
@@ -80,6 +228,14 @@ final class DownloadManager: ObservableObject {
         }
         downloadedFiles.removeAll()
         saveIndex()
+    }
+
+    private func updateProgress(key: String, value: Double) {
+        activeProgress[key] = value
+        if var info = activeDownloads[key] {
+            info.progress = value
+            activeDownloads[key] = info
+        }
     }
 
     private func performDownload(track: TrackDto, quality: String) async throws {
@@ -162,48 +318,15 @@ final class DownloadManager: ObservableObject {
                     }
                 }
 
-                let tempURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString + ".part")
-                let (bytesStream, response) = try await URLSession.shared.bytes(for: request)
-                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                    let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-                    throw APIError.httpStatus(code, L10n.t("下载失败 (HTTP \(code))", "ダウンロード失敗 (HTTP \(code))"))
-                }
-
-                FileManager.default.createFile(atPath: tempURL.path, contents: nil)
-                let handle = try FileHandle(forWritingTo: tempURL)
-                defer { try? handle.close() }
-
-                let total = max(http.expectedContentLength, 1)
-                var received: Int64 = 0
-                var buffer = Data()
-                buffer.reserveCapacity(65536)
-
-                for try await byte in bytesStream {
-                    try Task.checkCancellation()
-                    buffer.append(byte)
-                    received += 1
-                    if buffer.count >= 65536 {
-                        try handle.write(contentsOf: buffer)
-                        buffer.removeAll(keepingCapacity: true)
-                        if http.expectedContentLength > 0 {
-                            activeProgress[key] = min(0.99, Double(received) / Double(total))
-                        } else {
-                            activeProgress[key] = min(0.95, 0.1 + Double(received % 1_000_000) / 1_200_000.0)
-                        }
+                let tempURL = try await worker.download(request: request) { [weak self] pct in
+                    Task { @MainActor [weak self] in
+                        self?.updateProgress(key: key, value: pct)
                     }
-                }
-                if !buffer.isEmpty {
-                    try handle.write(contentsOf: buffer)
-                }
-
-                if received < 1024 {
-                    try? FileManager.default.removeItem(at: tempURL)
-                    throw APIError.server(L10n.t("下载文件内容过小", "ダウンロードファイルサイズが小さすぎます"))
                 }
                 downloadedTempURL = tempURL
                 break
             } catch {
+                if Task.isCancelled { throw error }
                 lastAttemptError = error
             }
         }
@@ -240,7 +363,7 @@ final class DownloadManager: ObservableObject {
         downloadedFiles.removeAll { $0.id == record.id }
         downloadedFiles.insert(record, at: 0)
         saveIndex()
-        activeProgress[key] = 1.0
+        updateProgress(key: key, value: 1.0)
 
         Task {
             try? await APIClient.shared.reportDownloadStat(category: "audio")

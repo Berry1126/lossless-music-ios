@@ -111,6 +111,8 @@ struct ListenRoomView: View {
                         .foregroundColor(.secondary)
                 }
             }
+
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .navigationTitle(L10n.t("一起听歌房", "一緒に聴くルーム"))
     }

@@ -63,7 +63,7 @@ struct PlaylistDetailView: View {
             }
 
             Section {
-                ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
                     TrackRowView(
                         track: track,
                         index: idx,
@@ -82,6 +82,8 @@ struct PlaylistDetailView: View {
                     }
                 }
             }
+
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .navigationTitle(activePlaylist.name)
         .navigationBarTitleDisplayMode(.inline)

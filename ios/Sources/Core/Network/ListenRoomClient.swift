@@ -58,6 +58,10 @@ final class ListenRoomClient: ObservableObject {
 
         var request = URLRequest(url: wsURL)
         request.setValue(base, forHTTPHeaderField: "Origin")
+        let signed = await APIClient.shared.signedHeadersForURL(wsURL, method: "GET")
+        for (k, v) in signed {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
         if let cookie = CookieStore.shared.cookieHeader(for: originURL) {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }

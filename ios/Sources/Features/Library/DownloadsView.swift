@@ -6,24 +6,39 @@ struct DownloadsView: View {
 
     var body: some View {
         List {
-            if !downloads.activeProgress.isEmpty {
+            if !downloads.activeDownloads.isEmpty {
+                let activeItems = downloads.activeDownloads.values.sorted { $0.title < $1.title }
                 Section(L10n.t("正在下载", "ダウンロード中")) {
-                    ForEach(Array(downloads.activeProgress.keys.sorted()), id: \.self) { key in
-                        HStack {
-                            Text(key)
-                                .font(.caption)
-                                .lineLimit(1)
-                            Spacer()
-                            ProgressView(value: downloads.activeProgress[key] ?? 0)
-                                .frame(width: 100)
+                    ForEach(activeItems) { info in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(info.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                    QualityBadge(text: info.quality)
+                                }
+                                Text(info.artist)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                ProgressView(value: info.progress)
+                            }
+
+                            Text("\(Int(info.progress * 100))%")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundColor(.secondary)
+                                .frame(width: 34, alignment: .trailing)
+
                             Button {
-                                downloads.cancelDownload(trackKey: key)
+                                downloads.cancelDownload(trackKey: info.trackKey)
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundColor(.secondary)
                             }
                             .buttonStyle(.plain)
                         }
+                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -38,9 +53,12 @@ struct DownloadsView: View {
 
             Section(L10n.t("已下载 (\(downloads.downloadedFiles.count))", "ダウンロード済み (\(downloads.downloadedFiles.count))")) {
                 if downloads.downloadedFiles.isEmpty {
-                    Text(L10n.t("下载的无损 FLAC / MP3 歌曲会显示在这里，并可在「文件」App 中访问", "ダウンロードした FLAC / MP3 楽曲はここに表示され、「ファイル」アプリからもアクセスできます"))
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
+                    EmptyStateView(
+                        systemImage: "arrow.down.circle",
+                        title: L10n.t("暂无本地下载", "ローカル楽曲はありません"),
+                        subtitle: L10n.t("下载的无损 FLAC / MP3 歌曲会显示在这里，并可在「文件」App 中访问", "ダウンロードした FLAC / MP3 楽曲はここに表示され、「ファイル」アプリからもアクセスできます")
+                    )
+                    .listRowSeparator(.hidden)
                 } else {
                     let tracks = downloads.downloadedFiles.map { file in
                         file.toTrackDto(localURL: downloads.fileURL(for: file))
@@ -87,6 +105,8 @@ struct DownloadsView: View {
                     }
                 }
             }
+
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .navigationTitle(L10n.t("本地下载", "ローカルダウンロード"))
         .toolbar {

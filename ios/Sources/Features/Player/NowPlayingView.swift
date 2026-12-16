@@ -17,33 +17,39 @@ struct NowPlayingView: View {
     @State private var sliderValue: Double = 0
 
     var body: some View {
-        ZStack {
-            backgroundLayer
+        VStack(spacing: 12) {
+            Capsule()
+                .fill(Color.white.opacity(0.32))
+                .frame(width: 36, height: 4)
+                .padding(.top, 2)
 
-            VStack(spacing: 16) {
-                topBar
+            topBar
 
-                if let track = player.currentTrack {
-                    if showLyrics {
-                        lyricsSection
-                    } else {
-                        artworkSection(track: track)
-                    }
-
-                    trackMetadataRow(track: track)
-                    progressSection
-                    transportSection
-                    bottomActionsBar(track: track)
+            if let track = player.currentTrack {
+                if showLyrics {
+                    lyricsSection
                 } else {
-                    Spacer()
-                    Text(L10n.t("当前没有播放中的曲目", "現在再生中の曲はありません"))
-                        .foregroundColor(.white.opacity(0.75))
-                    Spacer()
+                    artworkSection(track: track)
                 }
+
+                trackMetadataRow(track: track)
+                progressSection
+                transportSection
+                bottomActionsBar(track: track)
+            } else {
+                Spacer()
+                Text(L10n.t("当前没有播放中的曲目", "現在再生中の曲はありません"))
+                    .foregroundColor(.white.opacity(0.75))
+                Spacer()
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 12)
         }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            backgroundLayer
+        }
+        .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueueSheet) {
             PlayQueueSheet()
         }
@@ -68,27 +74,52 @@ struct NowPlayingView: View {
     }
 
     private var backgroundLayer: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let cover = player.currentTrack?.cover, let url = URL(string: cover) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .blur(radius: 55)
-                            .opacity(0.48)
-                            .ignoresSafeArea()
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                if let cover = player.currentTrack?.cover, let url = URL(string: cover) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                                .blur(radius: 55)
+                                .opacity(0.48)
+                        }
                     }
                 }
+                LinearGradient(
+                    colors: [Color.black.opacity(0.45), Color.black.opacity(0.88)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-            LinearGradient(
-                colors: [Color.black.opacity(0.45), Color.black.opacity(0.85)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
+        .ignoresSafeArea()
+    }
+
+    private var dismissSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onEnded { value in
+                if value.translation.height > 60 && abs(value.translation.height) > abs(value.translation.width) {
+                    dismiss()
+                }
+            }
+    }
+
+    private var qualityFormatBadgeText: String? {
+        let q = player.activeQuality.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard let fmt = player.activeFormat?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), !fmt.isEmpty else {
+            return q.isEmpty ? nil : q
+        }
+        if q.isEmpty || q.caseInsensitiveCompare(fmt) == .orderedSame {
+            return fmt
+        }
+        return "\(q) · \(fmt)"
     }
 
     private var topBar: some View {
@@ -99,19 +130,36 @@ struct NowPlayingView: View {
                 Image(systemName: "chevron.down")
                     .font(.title3.weight(.semibold))
                     .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
 
             Spacer()
 
-            VStack(spacing: 2) {
+            VStack(spacing: 4) {
                 Text(showLyrics ? L10n.t("歌词", "歌詞") : L10n.t("正在播放", "再生中"))
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(.white.opacity(0.75))
-                if let fmt = player.activeFormat {
-                    Text("\(player.activeQuality.uppercased()) · \(fmt.uppercased())")
-                        .font(.caption2.monospaced())
-                        .foregroundColor(.white.opacity(0.6))
+                    .foregroundColor(.white.opacity(0.8))
+
+                HStack(spacing: 6) {
+                    if let badgeText = qualityFormatBadgeText {
+                        Text(badgeText)
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.85))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                    if player.isBuffering {
+                        Text(L10n.t("缓冲中...", "バッファリング中..."))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(.white.opacity(0.9))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.32))
+                            .clipShape(Capsule())
+                    }
                 }
             }
 
@@ -125,22 +173,44 @@ struct NowPlayingView: View {
                 Image(systemName: showLyrics ? "photo" : "quote.bubble")
                     .font(.body)
                     .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
         }
+        .contentShape(Rectangle())
+        .gesture(dismissSwipeGesture)
     }
 
     private func artworkSection(track: TrackDto) -> some View {
-        VStack {
-            Spacer(minLength: 8)
-            ArtworkImage(urlString: track.cover, size: 280, cornerRadius: 18)
-                .shadow(color: .black.opacity(0.45), radius: 22, y: 12)
-                .onTapGesture {
-                    withAnimation { showLyrics = true }
+        GeometryReader { geo in
+            let side = max(160, min(geo.size.width - 36, geo.size.height - 52, 300))
+            VStack(spacing: 14) {
+                Spacer(minLength: 4)
+                ArtworkImage(urlString: track.cover, size: side, cornerRadius: 20)
+                    .scaleEffect(player.isPlaying ? 1.0 : 0.93)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.78), value: player.isPlaying)
+                    .shadow(color: .black.opacity(0.48), radius: 24, y: 12)
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.2)) { showLyrics = true }
+                    }
+
+                let preview = player.currentLyricLine?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !preview.isEmpty {
+                    Text(preview)
+                        .font(.footnote.weight(.medium))
+                        .foregroundColor(.white.opacity(0.8))
+                        .lineLimit(1)
+                        .padding(.horizontal, 16)
+                        .onTapGesture {
+                            withAnimation(.easeInOut(duration: 0.2)) { showLyrics = true }
+                        }
                 }
-            Spacer(minLength: 8)
+                Spacer(minLength: 4)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .frame(maxHeight: .infinity)
+        .gesture(dismissSwipeGesture)
     }
 
     private var lyricsSection: some View {
@@ -158,30 +228,45 @@ struct NowPlayingView: View {
                 let activeIdx = LyricsParser.activeIndex(in: player.lyrics, at: player.currentTime)
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVStack(spacing: 14) {
+                        LazyVStack(spacing: 16) {
                             ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { idx, line in
                                 let isActive = idx == activeIdx
                                 VStack(spacing: 4) {
                                     Text(line.text)
                                         .font(isActive ? .title3.bold() : .body)
-                                        .foregroundColor(isActive ? .white : .white.opacity(0.48))
+                                        .foregroundColor(isActive ? .white : .white.opacity(0.46))
                                         .multilineTextAlignment(.center)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     if settings.showTranslatedLyrics, let trans = line.translation, !trans.isEmpty {
                                         Text(trans)
                                             .font(.caption)
-                                            .foregroundColor(isActive ? .white.opacity(0.85) : .white.opacity(0.38))
+                                            .foregroundColor(isActive ? .white.opacity(0.85) : .white.opacity(0.36))
                                             .multilineTextAlignment(.center)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
-                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.horizontal, 8)
                                 .id(line.id)
                                 .onTapGesture {
                                     player.seek(to: line.time)
                                 }
                             }
                         }
-                        .padding(.vertical, 36)
+                        .padding(.vertical, 44)
                     }
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.08),
+                                .init(color: .black, location: 0.92),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
                     .onChange(of: activeIdx) { newIdx in
                         if let i = newIdx, i < player.lyrics.count {
                             withAnimation(.easeInOut(duration: 0.3)) {
@@ -223,33 +308,66 @@ struct NowPlayingView: View {
                 Image(systemName: auth.isFavorite(track) ? "heart.fill" : "heart")
                     .font(.title2)
                     .foregroundColor(auth.isFavorite(track) ? .red : .white.opacity(0.85))
+                    .frame(width: 40, height: 40)
             }
         }
     }
 
     private var progressSection: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 6) {
             let maxVal = max(player.duration, 1)
-            Slider(
-                value: Binding(
-                    get: { isDraggingSlider ? sliderValue : min(player.currentTime, maxVal) },
-                    set: { val in
-                        isDraggingSlider = true
-                        sliderValue = val
-                    }
-                ),
-                in: 0...maxVal,
-                onEditingChanged: { editing in
-                    if !editing {
-                        player.seek(to: sliderValue)
-                        isDraggingSlider = false
-                    }
+            let shownTime = isDraggingSlider ? sliderValue : min(player.currentTime, maxVal)
+            let playedPct = min(1, max(0, shownTime / maxVal))
+            let bufferedPct = min(1, max(playedPct, player.bufferedTime / maxVal))
+
+            GeometryReader { geo in
+                let w = max(geo.size.width, 1)
+                let barHeight: CGFloat = isDraggingSlider ? 8 : 4
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: barHeight)
+                    Capsule()
+                        .fill(Color.white.opacity(0.38))
+                        .frame(width: w * bufferedPct, height: barHeight)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: w * playedPct, height: barHeight)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: isDraggingSlider ? 16 : 10, height: isDraggingSlider ? 16 : 10)
+                        .shadow(color: .black.opacity(0.35), radius: 3)
+                        .offset(x: max(0, min(w - (isDraggingSlider ? 16 : 10), w * playedPct - (isDraggingSlider ? 8 : 5))))
                 }
-            )
-            .tint(.white)
+                .frame(height: 24)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            isDraggingSlider = true
+                            let ratio = min(1, max(0, value.location.x / w))
+                            sliderValue = ratio * maxVal
+                        }
+                        .onEnded { value in
+                            let ratio = min(1, max(0, value.location.x / w))
+                            let target = ratio * maxVal
+                            sliderValue = target
+                            player.seek(to: target)
+                            isDraggingSlider = false
+                        }
+                )
+                .animation(.easeOut(duration: 0.12), value: isDraggingSlider)
+            }
+            .frame(height: 24)
 
             HStack {
-                Text(formatDuration(isDraggingSlider ? sliderValue : player.currentTime))
+                Text(formatDuration(shownTime))
+                Spacer()
+                if player.isPlayingFromCache {
+                    Label(L10n.t("本地缓存", "キャッシュ"), systemImage: "bolt.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.72))
+                }
                 Spacer()
                 Text(formatDuration(player.duration))
             }
@@ -259,14 +377,22 @@ struct NowPlayingView: View {
     }
 
     private var transportSection: some View {
-        HStack(spacing: 28) {
+        HStack {
             Button {
                 player.playMode = player.playMode.nextMode()
             } label: {
-                Image(systemName: player.playMode.iconName)
-                    .font(.title3)
-                    .foregroundColor(.white.opacity(0.85))
+                VStack(spacing: 3) {
+                    Image(systemName: player.playMode.iconName)
+                        .font(.title3)
+                        .foregroundColor(player.playMode == .sequence ? .white.opacity(0.8) : .accentColor)
+                    Circle()
+                        .fill(player.playMode == .sequence ? Color.clear : Color.accentColor)
+                        .frame(width: 4, height: 4)
+                }
+                .frame(width: 44, height: 44)
             }
+
+            Spacer()
 
             Button {
                 player.previous()
@@ -274,7 +400,10 @@ struct NowPlayingView: View {
                 Image(systemName: "backward.end.fill")
                     .font(.title2)
                     .foregroundColor(.white)
+                    .frame(width: 48, height: 48)
             }
+
+            Spacer()
 
             Button {
                 player.togglePlayPause()
@@ -282,8 +411,9 @@ struct NowPlayingView: View {
                 ZStack {
                     Circle()
                         .fill(Color.white)
-                        .frame(width: 64, height: 64)
-                    if player.isLoading {
+                        .frame(width: 66, height: 66)
+                        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                    if player.isLoading || player.isBuffering {
                         ProgressView().tint(.black)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -293,13 +423,18 @@ struct NowPlayingView: View {
                 }
             }
 
+            Spacer()
+
             Button {
                 player.next()
             } label: {
                 Image(systemName: "forward.end.fill")
                     .font(.title2)
                     .foregroundColor(.white)
+                    .frame(width: 48, height: 48)
             }
+
+            Spacer()
 
             Button {
                 showQueueSheet = true
@@ -307,54 +442,74 @@ struct NowPlayingView: View {
                 Image(systemName: "list.bullet")
                     .font(.title3)
                     .foregroundColor(.white.opacity(0.85))
+                    .frame(width: 44, height: 44)
             }
         }
         .padding(.vertical, 4)
     }
 
     private func bottomActionsBar(track: TrackDto) -> some View {
-        HStack {
-            Button {
+        let dlProgress = downloads.activeProgress[track.effectiveTrackKey]
+        let isDownloaded = downloads.localFile(for: track) != nil
+        let dlTitle: String = {
+            if let p = dlProgress {
+                return "\(Int(p * 100))%"
+            }
+            return isDownloaded ? L10n.t("已下载", "保存済") : L10n.t("下载", "保存")
+        }()
+        let dlIcon = isDownloaded ? "checkmark.circle.fill" : (dlProgress != nil ? "arrow.down.circle.dotted" : "arrow.down.circle")
+
+        return HStack(spacing: 4) {
+            bottomActionButton(
+                title: player.activeQuality.uppercased(),
+                systemImage: "hifispeaker"
+            ) {
                 showQualitySheet = true
-            } label: {
-                Label(player.activeQuality.uppercased(), systemImage: "hifispeaker")
-                    .font(.caption.weight(.semibold))
             }
-            Spacer()
-            Button {
+            bottomActionButton(
+                title: L10n.t("换源", "音源切替"),
+                systemImage: "arrow.triangle.2.circlepath"
+            ) {
                 showSwitchSourceSheet = true
-            } label: {
-                Label(L10n.t("换源", "音源切替"), systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption)
             }
-            Spacer()
-            Button {
+            bottomActionButton(
+                title: dlTitle,
+                systemImage: dlIcon
+            ) {
                 downloads.startDownload(track: track, quality: settings.preferredDownloadQuality)
-            } label: {
-                Label(
-                    downloads.localFile(for: track) != nil ? L10n.t("已下载", "保存済") : L10n.t("下载", "保存"),
-                    systemImage: downloads.localFile(for: track) != nil ? "checkmark.circle.fill" : "arrow.down.circle"
-                )
-                .font(.caption)
             }
-            Spacer()
-            Button {
+            bottomActionButton(
+                title: L10n.t("评论", "コメント"),
+                systemImage: "text.bubble"
+            ) {
                 showCommentsSheet = true
-            } label: {
-                Label(L10n.t("评论", "コメント"), systemImage: "text.bubble")
-                    .font(.caption)
             }
-            Spacer()
-            Button {
+            bottomActionButton(
+                title: L10n.t("歌单", "リスト"),
+                systemImage: "folder.badge.plus"
+            ) {
                 showPlaylistSheet = true
-            } label: {
-                Label(L10n.t("歌单", "リスト"), systemImage: "folder.badge.plus")
-                    .font(.caption)
             }
         }
         .foregroundColor(.white.opacity(0.85))
-        .padding(.top, 4)
+        .padding(.top, 2)
         .padding(.bottom, 8)
+    }
+
+    private func bottomActionButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16, weight: .medium))
+                Text(title)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
     }
 }
 
@@ -365,15 +520,22 @@ struct PlayQueueSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(Array(player.queue.enumerated()), id: \.element.id) { idx, track in
+                ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
                     Button {
                         player.playAt(index: idx)
                     } label: {
                         HStack {
-                            Text("\(idx + 1)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.secondary)
-                                .frame(width: 24)
+                            if idx == player.currentIndex {
+                                Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundColor(.accentColor)
+                                    .frame(width: 24)
+                            } else {
+                                Text("\(idx + 1)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 24)
+                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(track.title)
                                     .font(.body.weight(idx == player.currentIndex ? .bold : .regular))
@@ -463,7 +625,7 @@ struct SwitchSourceSheet: View {
                 } else if candidates.isEmpty {
                     Text(L10n.t("未找到可用的替代音源", "利用可能な代替音源が見つかりません")).foregroundColor(.secondary)
                 } else {
-                    ForEach(candidates) { item in
+                    ForEach(Array(candidates.enumerated()), id: \.offset) { _, item in
                         Button {
                             player.switchToTrack(item)
                             dismiss()

@@ -29,7 +29,10 @@ enum LyricsParser {
                 let t = mainLines[i].time
                 if let match = secondary.min(by: { abs($0.time - t) < abs($1.time - t) }),
                    abs(match.time - t) <= 0.35 {
-                    mainLines[i].translation = match.text
+                    let trimmedTrans = match.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedTrans.isEmpty && trimmedTrans != "//" && trimmedTrans != "/" {
+                        mainLines[i].translation = trimmedTrans
+                    }
                 }
             }
         }

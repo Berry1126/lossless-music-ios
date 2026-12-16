@@ -210,10 +210,11 @@ struct DiscoverView: View {
     }
 
     private func chartCard(_ chart: ChartMetaDto) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                ArtworkImage(urlString: chart.cover, size: 54, cornerRadius: 8)
-                VStack(alignment: .leading, spacing: 2) {
+        let hexColors = (chart.accentGradient ?? chart.gradient ?? []).compactMap { Color(hex: $0) }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                ArtworkImage(urlString: chart.cover, size: 56, cornerRadius: 10)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(chart.title)
                         .font(.headline)
                         .lineLimit(1)
@@ -223,29 +224,62 @@ struct DiscoverView: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
+                    if let badge = chart.badge, !badge.isEmpty {
+                        QualityBadge(text: badge)
+                    }
                 }
             }
             if let previews = chart.previewTracks, !previews.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(previews.prefix(3).enumerated()), id: \.offset) { idx, item in
-                        Text("\(idx + 1). \(item.title ?? "") - \(item.artist ?? "")")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text("\(idx + 1)")
+                                .font(.caption2.bold().monospacedDigit())
+                                .foregroundColor(idx == 0 ? .accentColor : .secondary)
+                                .frame(width: 12, alignment: .leading)
+                            Text("\(item.title ?? "") - \(item.artist ?? "")")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
         }
         .padding(12)
-        .frame(width: 220, alignment: .leading)
-        .background(Color(.secondarySystemBackground))
+        .frame(width: 232, alignment: .leading)
+        .background {
+            ZStack {
+                Color(.secondarySystemBackground)
+                if hexColors.count >= 2 {
+                    LinearGradient(
+                        colors: hexColors.map { $0.opacity(0.16) },
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
     }
 
     private func playlistGridCard(_ pl: CuratedPlaylistDto) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             GeometryReader { geo in
-                ArtworkImage(urlString: pl.cover, size: geo.size.width, cornerRadius: 10)
+                ZStack(alignment: .bottomTrailing) {
+                    ArtworkImage(urlString: pl.cover, size: geo.size.width, cornerRadius: 10)
+                    if let playCount = pl.playCount, !playCount.isEmpty {
+                        Label(playCount, systemImage: "headphones")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Capsule())
+                            .padding(6)
+                    }
+                }
             }
             .aspectRatio(1, contentMode: .fit)
 
@@ -253,6 +287,7 @@ struct DiscoverView: View {
                 .font(.subheadline.weight(.medium))
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
+                .frame(minHeight: 36, alignment: .topLeading)
 
             HStack(spacing: 4) {
                 PlatformBadge(platform: pl.platform)
@@ -288,7 +323,7 @@ struct ChartDetailView: View {
                 }
             }
 
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
                 TrackRowView(
                     track: track,
                     index: idx,
@@ -296,6 +331,8 @@ struct ChartDetailView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
+
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .navigationTitle(chart.title)
@@ -353,7 +390,7 @@ struct RemotePlaylistDetailView: View {
                 }
             }
 
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
                 TrackRowView(
                     track: track,
                     index: idx,
@@ -361,6 +398,8 @@ struct RemotePlaylistDetailView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
+
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .navigationTitle(displayTitle.isEmpty ? title : displayTitle)
@@ -428,6 +467,8 @@ struct HotArtistsView: View {
                     }
                 }
             }
+
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .navigationTitle(L10n.t("热门歌手", "人気アーティスト"))
         .overlay {
@@ -477,7 +518,19 @@ struct ArtistDetailView: View {
                 .padding(.vertical, 6)
             }
 
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+            if !tracks.isEmpty {
+                Button {
+                    if let first = tracks.first {
+                        player.play(track: first, in: tracks)
+                    }
+                } label: {
+                    Label(L10n.t("播放全部 (\(tracks.count) 首)", "すべて再生 (\(tracks.count) 曲)"), systemImage: "play.circle.fill")
+                        .font(.headline)
+                        .foregroundColor(.accentColor)
+                }
+            }
+
+            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
                 TrackRowView(
                     track: track,
                     index: idx,
@@ -485,6 +538,8 @@ struct ArtistDetailView: View {
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
+
+            Color.clear.frame(height: 80).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .navigationTitle(artist.name)
@@ -543,7 +598,19 @@ struct AlbumDetailView: View {
                 }
                 .padding(.vertical, 6)
 
-                ForEach(Array(detail.tracks.enumerated()), id: \.element.id) { idx, track in
+                if !detail.tracks.isEmpty {
+                    Button {
+                        if let first = detail.tracks.first {
+                            player.play(track: first, in: detail.tracks)
+                        }
+                    } label: {
+                        Label(L10n.t("播放全部 (\(detail.tracks.count) 首)", "すべて再生 (\(detail.tracks.count) 曲)"), systemImage: "play.circle.fill")
+                            .font(.headline)
+                            .foregroundColor(.accentColor)
+                    }
+                }
+
+                ForEach(Array(detail.tracks.enumerated()), id: \.offset) { idx, track in
                     TrackRowView(
                         track: track,
                         index: idx,
@@ -551,6 +618,8 @@ struct AlbumDetailView: View {
                         onAddToPlaylist: { sheetTrack = $0 }
                     )
                 }
+
+                Color.clear.frame(height: 80).listRowSeparator(.hidden)
             }
         }
         .listStyle(.plain)
