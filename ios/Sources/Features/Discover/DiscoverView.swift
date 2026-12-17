@@ -3,17 +3,27 @@ import SwiftUI
 struct DiscoverView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject private var updateService = AppUpdateService.shared
 
     @State private var homeData: DiscoverHomeData?
     @State private var hotArtists: [ArtistDto] = []
     @State private var selectedCategory: String?
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var showAnnouncementDetail = false
+    @State private var showUpdatesSheet = false
+    @State private var dismissedUpdateTag: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
+                    if updateService.hasUpdate,
+                       let latest = updateService.latestRelease,
+                       dismissedUpdateTag != latest.tagName {
+                        updateAvailableBanner(release: latest)
+                    }
+
                     if let ann = auth.announcement, ann.enabled == true,
                        let content = ann.content, !content.isEmpty {
                         announcementCard(title: ann.title ?? L10n.t("系统公告", "お知らせ"), content: content)
@@ -144,6 +154,18 @@ struct DiscoverView: View {
                     await loadAll()
                 }
             }
+            .sheet(isPresented: $showAnnouncementDetail) {
+                if let ann = auth.announcement {
+                    AnnouncementDetailSheet(announcement: ann)
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                }
+            }
+            .sheet(isPresented: $showUpdatesSheet) {
+                NavigationStack {
+                    AppUpdatesView(isSheet: true)
+                }
+            }
         }
     }
 
@@ -177,21 +199,83 @@ struct DiscoverView: View {
     }
 
     private func announcementCard(title: String, content: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Image(systemName: "megaphone.fill")
+        Button {
+            showAnnouncementDetail = true
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "megaphone.fill")
+                        .foregroundColor(.accentColor)
+                    Text(title)
+                        .font(.subheadline.bold())
+                        .lineLimit(1)
+                    Spacer()
+                    HStack(spacing: 3) {
+                        Text(L10n.t("查看全文", "全文を見る"))
+                            .font(.caption2.weight(.medium))
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                    }
                     .foregroundColor(.accentColor)
-                Text(title)
-                    .font(.subheadline.bold())
+                }
+                Text(content)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
             }
-            Text(content)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(Color.accentColor.opacity(0.09))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+    }
+
+    private func updateAvailableBanner(release: GitHubReleaseDto) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                showUpdatesSheet = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.title3)
+                        .foregroundColor(.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.t("发现新版本 \(release.tagName)", "新バージョン \(release.tagName) が利用可能"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.primary)
+                        Text(L10n.t("点击查看更新说明并下载", "タップして更新内容を確認・ダウンロード"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                dismissedUpdateTag = release.tagName
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+        }
         .padding(12)
-        .background(Color.accentColor.opacity(0.09))
+        .background(Color.green.opacity(0.10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.green.opacity(0.28), lineWidth: 1)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal)
     }
@@ -630,6 +714,80 @@ struct AlbumDetailView: View {
             isLoading = true
             defer { isLoading = false }
             detail = try? await APIClient.shared.albumDetail(platform: platform, albumId: albumId)
+        }
+    }
+}
+
+private struct AnnouncementDetailSheet: View {
+    let announcement: AnnouncementDto
+    @Environment(\.dismiss) private var dismiss
+
+    private var titleText: String {
+        let t = announcement.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return t.isEmpty ? L10n.t("系统公告", "お知らせ") : t
+    }
+
+    private var contentText: String {
+        announcement.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var metadataLine: String? {
+        var parts: [String] = []
+        if let ver = announcement.version?.trimmingCharacters(in: .whitespacesAndNewlines), !ver.isEmpty {
+            parts.append("v\(ver)")
+        }
+        if let updated = announcement.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines), !updated.isEmpty {
+            parts.append(updated)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(titleText)
+                        .font(.title3.bold())
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if let meta = metadataLine {
+                        Text(meta)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Divider()
+
+                    if let attributed = try? AttributedString(
+                        markdown: contentText,
+                        options: AttributedString.MarkdownParsingOptions(
+                            interpretedSyntax: .inlineOnlyPreservingWhitespace
+                        )
+                    ) {
+                        Text(attributed)
+                            .font(.body)
+                            .lineSpacing(5)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(contentText)
+                            .font(.body)
+                            .lineSpacing(5)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(20)
+            }
+            .navigationTitle(L10n.t("公告详情", "お知らせ詳細"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "閉じる")) {
+                        dismiss()
+                    }
+                }
+            }
         }
     }
 }

@@ -6,6 +6,7 @@ struct ProfileView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
     @ObservedObject private var streamCache = AudioStreamCache.shared
+    @ObservedObject private var updateService = AppUpdateService.shared
 
     @State private var showAuthSheet = false
     @State private var profileBundle: UserProfileBundle?
@@ -96,7 +97,31 @@ struct ProfileView: View {
                 }
 
                 Section(L10n.t("关于", "アプリ情報")) {
-                    LabeledContent(L10n.t("版本", "バージョン"), value: "1.0.4 (46)")
+                    LabeledContent(L10n.t("版本", "バージョン"), value: AppUpdateService.currentDisplayVersion)
+                    NavigationLink {
+                        AppUpdatesView()
+                    } label: {
+                        HStack {
+                            Text(L10n.t("更新信息与日志", "アップデート情報"))
+                            Spacer()
+                            if updateService.hasUpdate, let latestTag = updateService.latestRelease?.tagName {
+                                Text(L10n.t("新版本 \(latestTag)", "新着 \(latestTag)"))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.green)
+                                    .clipShape(Capsule())
+                            } else if updateService.isChecking {
+                                ProgressView()
+                                    .scaleEffect(0.8)
+                            } else if let latestTag = updateService.latestRelease?.tagName {
+                                Text(latestTag)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
                 }
 
                 if auth.isAuthenticated {
@@ -864,5 +889,152 @@ struct CommunityPoolView: View {
         }
         UIApplication.shared.open(target)
         return true
+    }
+}
+
+struct AppUpdatesView: View {
+    var isSheet: Bool = false
+
+    @ObservedObject private var updateService = AppUpdateService.shared
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            Section(L10n.t("版本状态", "バージョン状態")) {
+                LabeledContent(L10n.t("当前版本", "現在のバージョン"), value: AppUpdateService.currentDisplayVersion)
+                LabeledContent(
+                    L10n.t("最新版本", "最新バージョン"),
+                    value: updateService.latestRelease?.tagName ?? "-"
+                )
+                LabeledContent(
+                    L10n.t("状态", "ステータス"),
+                    value: updateService.hasUpdate
+                        ? L10n.t("有新版本可用", "新しいバージョンがあります")
+                        : L10n.t("当前已是最新版本", "最新バージョンを使用中です")
+                )
+
+                if updateService.hasUpdate,
+                   let latest = updateService.latestRelease,
+                   let downloadURL = latest.ipaDownloadURL {
+                    Button {
+                        openURL(downloadURL)
+                    } label: {
+                        Label(
+                            L10n.t("下载最新 IPA / 前往发布页", "最新 IPA をダウンロード / リリースを開く"),
+                            systemImage: "arrow.down.circle.fill"
+                        )
+                    }
+                }
+
+                Button {
+                    Task { await updateService.checkForUpdates(force: true) }
+                } label: {
+                    HStack {
+                        Label(L10n.t("检查更新", "アップデートを確認"), systemImage: "arrow.clockwise")
+                        Spacer()
+                        if updateService.isChecking {
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(updateService.isChecking)
+
+                if let err = updateService.errorMessage, !err.isEmpty {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+            }
+
+            Section(L10n.t("版本更新日志", "更新履歴")) {
+                if updateService.releases.isEmpty && updateService.isChecking {
+                    HStack {
+                        Spacer()
+                        ProgressView(L10n.t("正在获取更新日志...", "更新履歴を読み込み中..."))
+                        Spacer()
+                    }
+                    .padding(.vertical, 12)
+                } else if updateService.releases.isEmpty {
+                    Text(L10n.t("暂无更新记录，可下拉刷新重试", "更新履歴がありません。下に引いて再読み込みしてください"))
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(Array(updateService.releases.enumerated()), id: \.element.id) { idx, release in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text(release.tagName)
+                                    .font(.headline)
+                                if idx == 0 {
+                                    Text(L10n.t("最新", "最新"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor)
+                                        .clipShape(Capsule())
+                                }
+                                if AppUpdateService.normalizedVersionString(release.tagName) == AppUpdateService.normalizedVersionString(AppUpdateService.currentVersion) {
+                                    Text(L10n.t("当前", "現在"))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundColor(.secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.secondary.opacity(0.16))
+                                        .clipShape(Capsule())
+                                }
+                                Spacer()
+                                if let date = release.formattedPublishedDate {
+                                    Text(date)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+
+                            if let title = release.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !title.isEmpty,
+                               title != release.tagName {
+                                Text(title)
+                                    .font(.subheadline.weight(.medium))
+                            }
+
+                            if let body = release.body?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
+                                Text(body)
+                                    .font(.footnote)
+                                    .foregroundColor(.secondary)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            if let pageURL = URL(string: release.htmlUrl) {
+                                Button {
+                                    openURL(pageURL)
+                                } label: {
+                                    Text(L10n.t("在 GitHub 查看", "GitHub で見る"))
+                                        .font(.caption.weight(.medium))
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .miniPlayerBottomInset()
+        .navigationTitle(L10n.t("更新信息", "アップデート情報"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if isSheet {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.t("关闭", "閉じる")) { dismiss() }
+                }
+            }
+        }
+        .refreshable {
+            await updateService.checkForUpdates(force: true)
+        }
+        .task {
+            await updateService.checkForUpdates(force: false)
+        }
     }
 }

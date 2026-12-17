@@ -63,29 +63,54 @@ struct ArtworkImage: View {
     var size: CGFloat = 52
     var cornerRadius: CGFloat = 8
 
+    @Environment(\.displayScale) private var displayScale
+    @State private var loadedImage: UIImage?
+    @State private var loadedKey: String = ""
+
+    private var cacheTaskKey: String {
+        "\(urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")#\(Int(size))"
+    }
+
     var body: some View {
+        let syncCached = ImageCache.shared.cachedImage(
+            urlString: urlString,
+            targetPointSize: size,
+            scale: displayScale
+        )
+        let displayImage = (loadedKey == cacheTaskKey ? loadedImage : nil) ?? syncCached
+
         Group {
-            if let urlStr = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !urlStr.isEmpty,
-               let url = URL(string: urlStr) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    case .failure, .empty:
-                        placeholder
-                    @unknown default:
-                        placeholder
-                    }
-                }
+            if let image = displayImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
             } else {
                 placeholder
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: cacheTaskKey) {
+            let key = cacheTaskKey
+            if let cached = ImageCache.shared.cachedImage(
+                urlString: urlString,
+                targetPointSize: size,
+                scale: displayScale
+            ) {
+                loadedImage = cached
+                loadedKey = key
+                return
+            }
+            let img = await ImageCache.shared.loadImage(
+                urlString: urlString,
+                targetPointSize: size,
+                scale: displayScale
+            )
+            if !Task.isCancelled {
+                loadedImage = img
+                loadedKey = key
+            }
+        }
     }
 
     private var placeholder: some View {
@@ -278,6 +303,30 @@ struct TrackRowView: View {
     }
 }
 
+private struct MiniPlayerProgressBar: View {
+    @ObservedObject private var progress = PlaybackProgressStore.shared
+
+    var body: some View {
+        GeometryReader { geo in
+            let dur = max(progress.duration, 0)
+            let playedPct = dur > 0 ? min(1, max(0, progress.currentTime / dur)) : 0
+            let bufferedPct = dur > 0 ? min(1, max(playedPct, progress.bufferedTime / dur)) : 0
+            ZStack(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.16))
+                Rectangle()
+                    .fill(Color.accentColor.opacity(0.28))
+                    .frame(width: geo.size.width * bufferedPct)
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(width: geo.size.width * playedPct)
+            }
+            .frame(height: 2.5)
+        }
+        .frame(height: 2.5)
+    }
+}
+
 struct MiniPlayerBar: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var settings: AppSettings
@@ -291,23 +340,7 @@ struct MiniPlayerBar: View {
             let secondaryLine = showLiveLyric ? "\(track.title) · \(track.displayArtist)" : track.displayArtist
 
             VStack(spacing: 0) {
-                GeometryReader { geo in
-                    let dur = max(player.duration, 0)
-                    let playedPct = dur > 0 ? min(1, max(0, player.currentTime / dur)) : 0
-                    let bufferedPct = dur > 0 ? min(1, max(playedPct, player.bufferedTime / dur)) : 0
-                    ZStack(alignment: .leading) {
-                        Rectangle()
-                            .fill(Color.secondary.opacity(0.16))
-                        Rectangle()
-                            .fill(Color.accentColor.opacity(0.28))
-                            .frame(width: geo.size.width * bufferedPct)
-                        Rectangle()
-                            .fill(Color.accentColor)
-                            .frame(width: geo.size.width * playedPct)
-                    }
-                    .frame(height: 2.5)
-                }
-                .frame(height: 2.5)
+                MiniPlayerProgressBar()
 
                 HStack(spacing: 12) {
                     ArtworkImage(urlString: track.cover, size: 42, cornerRadius: 8)

@@ -67,7 +67,7 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
             lock.unlock()
             return
         }
-        guard now - entry.lastReportTime >= 0.12 else {
+        guard now - entry.lastReportTime >= 0.25 else {
             lock.unlock()
             return
         }
@@ -146,6 +146,8 @@ final class DownloadManager: ObservableObject {
     private let downloadsDir: URL
     private let indexFileURL: URL
     private let worker = ChunkedFileDownloadWorker()
+    private let ioQueue = DispatchQueue(label: "com.dlmusic.lossless.downloads.io", qos: .utility)
+    private var downloadedByKey: [String: LocalAudioFile] = [:]
     private var activeTasks: [String: Task<Void, Never>] = [:]
 
     private init() {
@@ -159,12 +161,19 @@ final class DownloadManager: ObservableObject {
 
     func localFile(for track: TrackDto) -> LocalAudioFile? {
         let key = track.effectiveTrackKey
-        if let match = downloadedFiles.first(where: { $0.trackKey == key || (!key.isEmpty && $0.id == key) }) {
-            let url = fileURL(for: match)
-            if FileManager.default.fileExists(atPath: url.path) {
-                return match
-            }
+        guard !key.isEmpty else { return nil }
+        return downloadedByKey[key]
+    }
+
+    func verifiedLocalFile(for track: TrackDto) -> LocalAudioFile? {
+        guard let match = localFile(for: track) else { return nil }
+        let url = fileURL(for: match)
+        if FileManager.default.fileExists(atPath: url.path) {
+            return match
         }
+        downloadedFiles.removeAll { $0.id == match.id }
+        rebuildLookupIndex()
+        saveIndex()
         return nil
     }
 
@@ -217,20 +226,30 @@ final class DownloadManager: ObservableObject {
 
     func delete(_ file: LocalAudioFile) {
         let url = fileURL(for: file)
-        try? FileManager.default.removeItem(at: url)
         downloadedFiles.removeAll { $0.id == file.id }
+        rebuildLookupIndex()
         saveIndex()
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     func clearAll() {
-        for file in downloadedFiles {
-            try? FileManager.default.removeItem(at: fileURL(for: file))
-        }
+        let urls = downloadedFiles.map { fileURL(for: $0) }
         downloadedFiles.removeAll()
+        rebuildLookupIndex()
         saveIndex()
+        ioQueue.async {
+            for url in urls {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     private func updateProgress(key: String, value: Double) {
+        if value < 1.0, let existing = activeProgress[key], abs(existing - value) < 0.02 {
+            return
+        }
         activeProgress[key] = value
         if var info = activeDownloads[key] {
             info.progress = value
@@ -362,6 +381,7 @@ final class DownloadManager: ObservableObject {
         )
         downloadedFiles.removeAll { $0.id == record.id }
         downloadedFiles.insert(record, at: 0)
+        rebuildLookupIndex()
         saveIndex()
         updateProgress(key: key, value: 1.0)
 
@@ -392,17 +412,50 @@ final class DownloadManager: ObservableObject {
         return cleaned.isEmpty ? "track" : String(cleaned.prefix(80))
     }
 
-    private func loadIndex() {
-        guard let data = try? Data(contentsOf: indexFileURL),
-              let items = try? JSONDecoder().decode([LocalAudioFile].self, from: data) else {
-            return
+    private func rebuildLookupIndex() {
+        var map: [String: LocalAudioFile] = [:]
+        for item in downloadedFiles {
+            if !item.id.isEmpty && map[item.id] == nil {
+                map[item.id] = item
+            }
+            if !item.trackKey.isEmpty && map[item.trackKey] == nil {
+                map[item.trackKey] = item
+            }
         }
-        downloadedFiles = items.filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
+        downloadedByKey = map
+    }
+
+    private func loadIndex() {
+        let idxURL = indexFileURL
+        let dir = downloadsDir
+        ioQueue.async { [weak self] in
+            guard let data = try? Data(contentsOf: idxURL),
+                  let items = try? JSONDecoder().decode([LocalAudioFile].self, from: data) else {
+                return
+            }
+            let validItems = items.filter {
+                FileManager.default.fileExists(atPath: dir.appendingPathComponent($0.fileName).path)
+            }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.downloadedFiles.isEmpty {
+                    self.downloadedFiles = validItems
+                } else {
+                    let existingIds = Set(self.downloadedFiles.map { $0.id })
+                    self.downloadedFiles = self.downloadedFiles + validItems.filter { !existingIds.contains($0.id) }
+                }
+                self.rebuildLookupIndex()
+            }
+        }
     }
 
     private func saveIndex() {
-        if let data = try? JSONEncoder().encode(downloadedFiles) {
-            try? data.write(to: indexFileURL, options: .atomic)
+        let snapshot = downloadedFiles
+        let idxURL = indexFileURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: idxURL, options: .atomic)
+            }
         }
     }
 }

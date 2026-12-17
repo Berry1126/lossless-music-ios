@@ -43,9 +43,10 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var isLoading: Bool = false
     @Published private(set) var isBuffering: Bool = false
     @Published private(set) var isPlayingFromCache: Bool = false
-    @Published var currentTime: Double = 0
-    @Published private(set) var bufferedTime: Double = 0
-    @Published private(set) var duration: Double = 0
+    let progress = PlaybackProgressStore.shared
+    var currentTime: Double { progress.currentTime }
+    var bufferedTime: Double { progress.bufferedTime }
+    var duration: Double { progress.duration }
     @Published var playMode: PlayMode = .sequence {
         didSet {
             if playMode != .shuffle {
@@ -60,6 +61,7 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var activeFormat: String?
     @Published private(set) var lyrics: [LyricLine] = []
     @Published private(set) var currentLyricLine: LyricLine?
+    @Published private(set) var currentLyricIndex: Int?
     @Published var errorMessage: String?
 
     var currentTrack: TrackDto? {
@@ -77,6 +79,7 @@ final class AudioPlayerManager: ObservableObject {
 
     private var playTask: Task<Void, Never>?
     private var nextTrackPrefetchTask: Task<Void, Never>?
+    private var stallWatchdogTask: Task<Void, Never>?
 
     private var remainingCandidates: [StreamCandidate] = []
     private var activeStreamCandidate: StreamCandidate?
@@ -88,6 +91,8 @@ final class AudioPlayerManager: ObservableObject {
     private var prefetchedNextTrackId: String?
     private var upcomingShuffleIndex: Int?
     private var didTriggerNextPrefetchForCurrent: Bool = false
+    private var stallRecoveryAttempts: Int = 0
+    private var lastProgressAdvanceTime: Double = 0
 
     private var cachedArtwork: (url: String, image: UIImage)?
     private var lastLyricIndex: Int?
@@ -284,6 +289,8 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func pause() {
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
         player?.pause()
         isPlaying = false
         updateNowPlayingInfo()
@@ -304,6 +311,9 @@ final class AudioPlayerManager: ObservableObject {
     func stop() {
         playTask?.cancel()
         nextTrackPrefetchTask?.cancel()
+        nextTrackPrefetchTask = nil
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
         if let sid = activeProxySessionId {
             activeProxySessionId = nil
             LocalStreamingProxy.shared.cancelSession(id: sid)
@@ -311,17 +321,18 @@ final class AudioPlayerManager: ObservableObject {
         cleanupPlayer()
         seekGeneration += 1
         isSeeking = false
+        stallRecoveryAttempts = 0
+        lastProgressAdvanceTime = 0
         queue.removeAll()
         currentIndex = -1
         isPlaying = false
         isLoading = false
         isBuffering = false
         isPlayingFromCache = false
-        currentTime = 0
-        bufferedTime = 0
-        duration = 0
+        progress.reset()
         lyrics = []
         currentLyricLine = nil
+        currentLyricIndex = nil
         lastLyricIndex = nil
         remainingCandidates = []
         activeStreamCandidate = nil
@@ -376,7 +387,13 @@ final class AudioPlayerManager: ObservableObject {
         let clamped = max(0, min(seconds, duration > 0 ? duration : seconds))
         seekGeneration += 1
         let gen = seekGeneration
-        currentTime = clamped
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
+        lastProgressAdvanceTime = clamped
+        progress.update(
+            currentTime: clamped,
+            bufferedTime: isPlayingFromCache ? (duration > 0 ? duration : clamped) : clamped
+        )
         syncCurrentLyricLine(at: clamped, forceUpdateNowPlaying: true)
 
         if !isPlayingFromCache,
@@ -406,7 +423,11 @@ final class AudioPlayerManager: ObservableObject {
                 self.isSeeking = false
                 let actualSec = self.player?.currentTime().seconds ?? clamped
                 let resolvedSec = (finished && actualSec.isFinite && actualSec >= 0) ? actualSec : clamped
-                self.currentTime = resolvedSec
+                self.lastProgressAdvanceTime = resolvedSec
+                self.progress.update(currentTime: resolvedSec)
+                if let item = self.player?.currentItem, let track = self.currentTrack {
+                    self.updateBufferedTime(for: item, track: track)
+                }
                 self.syncCurrentLyricLine(at: resolvedSec, forceUpdateNowPlaying: true)
             }
         }
@@ -423,24 +444,85 @@ final class AudioPlayerManager: ObservableObject {
 
     private func handlePlaybackStalled() {
         guard let track = currentTrack else { return }
-        if !isPlayingFromCache,
-           let cachedURL = cachedLocalURLForCurrentTrack ?? AudioStreamCache.shared.cachedFileURL(trackKey: track.effectiveTrackKey, quality: activeQuality) {
-            if let sid = activeProxySessionId {
-                activeProxySessionId = nil
-                LocalStreamingProxy.shared.cancelSession(id: sid)
+        Task { @MainActor [weak self] in
+            await self?.recoverFromStall(for: track)
+        }
+    }
+
+    private func startStallWatchdog(for track: TrackDto) {
+        stallWatchdogTask?.cancel()
+        let trackId = track.id
+        let startTime = currentTime
+        stallWatchdogTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_500_000_000)
+            guard !Task.isCancelled else { return }
+            guard let self = self,
+                  self.currentTrack?.id == trackId,
+                  self.isPlaying,
+                  !self.isLoading,
+                  !self.isSeeking,
+                  self.player?.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                  abs(self.currentTime - startTime) < 0.25 else {
+                return
             }
-            let resumeAt = currentTime
-            let wasPlaying = isPlaying
-            isPlayingFromCache = true
-            pendingResumeTime = resumeAt
-            Task {
+            await self.recoverFromStall(for: track)
+        }
+    }
+
+    private func recoverFromStall(for track: TrackDto) async {
+        guard currentTrack?.id == track.id else { return }
+
+        nextTrackPrefetchTask?.cancel()
+        nextTrackPrefetchTask = nil
+
+        if !isPlayingFromCache {
+            let verifiedCache = cachedLocalURLForCurrentTrack.flatMap {
+                FileManager.default.fileExists(atPath: $0.path) ? $0 : nil
+            } ?? AudioStreamCache.shared.verifiedCachedFileURL(trackKey: track.effectiveTrackKey, quality: activeQuality)
+            if let cachedURL = verifiedCache {
+                if let sid = activeProxySessionId {
+                    activeProxySessionId = nil
+                    LocalStreamingProxy.shared.cancelSession(id: sid)
+                }
+                let resumeAt = currentTime
+                let wasPlaying = isPlaying
+                isPlayingFromCache = true
+                pendingResumeTime = resumeAt
+                stallRecoveryAttempts = 0
                 await startAVPlayer(with: cachedURL, headers: [:], track: track)
                 if !wasPlaying {
                     pause()
                 }
+                return
+            }
+        }
+
+        guard stallRecoveryAttempts < 3 else {
+            if isPlaying {
+                player?.play()
             }
             return
         }
+        stallRecoveryAttempts += 1
+
+        if let sid = activeProxySessionId {
+            activeProxySessionId = nil
+            LocalStreamingProxy.shared.cancelSession(id: sid)
+            if let candidate = activeStreamCandidate {
+                pendingResumeTime = max(pendingResumeTime, currentTime)
+                await startAVPlayer(with: candidate.url, headers: candidate.headers, track: track)
+                return
+            }
+        }
+
+        if !remainingCandidates.isEmpty {
+            let nextCandidate = remainingCandidates.removeFirst()
+            activeStreamCandidate = nextCandidate
+            pendingResumeTime = max(pendingResumeTime, currentTime)
+            await playCandidate(nextCandidate, for: track)
+            return
+        }
+
         if isPlaying {
             player?.play()
         }
@@ -451,6 +533,8 @@ final class AudioPlayerManager: ObservableObject {
         playTask?.cancel()
         nextTrackPrefetchTask?.cancel()
         nextTrackPrefetchTask = nil
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
         if let sid = activeProxySessionId {
             activeProxySessionId = nil
             LocalStreamingProxy.shared.cancelSession(id: sid)
@@ -465,12 +549,14 @@ final class AudioPlayerManager: ObservableObject {
         pendingResumeTime = resumeAt
         seekGeneration += 1
         isSeeking = false
-        currentTime = resumeAt
-        bufferedTime = resumeAt
+        stallRecoveryAttempts = 0
+        lastProgressAdvanceTime = resumeAt
         let rawDur = track.duration ?? 0
-        duration = rawDur > 10000 ? rawDur / 1000.0 : rawDur
+        let initialDur = rawDur > 10000 ? rawDur / 1000.0 : rawDur
+        progress.reset(currentTime: resumeAt, bufferedTime: resumeAt, duration: initialDur)
         lyrics = []
         currentLyricLine = nil
+        currentLyricIndex = nil
         lastLyricIndex = nil
         remainingCandidates = []
         activeStreamCandidate = nil
@@ -494,18 +580,16 @@ final class AudioPlayerManager: ObservableObject {
         Task { await self.fetchLyricsForTrack(track) }
         Task { try? await APIClient.shared.recordPlayHistory(track: track) }
 
-        if let local = DownloadManager.shared.localFile(for: track) {
+        if let local = DownloadManager.shared.verifiedLocalFile(for: track) {
             let localURL = DownloadManager.shared.fileURL(for: local)
-            if FileManager.default.fileExists(atPath: localURL.path) {
-                activeQuality = local.quality
-                activeFormat = local.format
-                isPlayingFromCache = true
-                await startAVPlayer(with: localURL, headers: [:], track: track)
-                return
-            }
+            activeQuality = local.quality
+            activeFormat = local.format
+            isPlayingFromCache = true
+            await startAVPlayer(with: localURL, headers: [:], track: track)
+            return
         }
 
-        if let cachedURL = AudioStreamCache.shared.cachedFileURL(trackKey: track.effectiveTrackKey, quality: quality) {
+        if let cachedURL = AudioStreamCache.shared.verifiedCachedFileURL(trackKey: track.effectiveTrackKey, quality: quality) {
             let ext = cachedURL.pathExtension
             if !ext.isEmpty { activeFormat = ext }
             isPlayingFromCache = true
@@ -552,7 +636,7 @@ final class AudioPlayerManager: ObservableObject {
                 activeFormat = resolved.format
                 inferredExt = inferAudioExtension(format: resolved.format, filename: resolved.filename, quality: activeQuality)
 
-                if let cachedResolved = AudioStreamCache.shared.cachedFileURL(trackKey: track.effectiveTrackKey, quality: activeQuality) {
+                if let cachedResolved = AudioStreamCache.shared.verifiedCachedFileURL(trackKey: track.effectiveTrackKey, quality: activeQuality) {
                     isPlayingFromCache = true
                     await startAVPlayer(with: cachedResolved, headers: [:], track: track)
                     return
@@ -630,21 +714,14 @@ final class AudioPlayerManager: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self = self, self.currentTrack?.id == trackId, total > 0 else { return }
                         let pct = min(1.0, max(0.0, Double(downloaded) / Double(total)))
-                        if self.duration > 0 {
-                            self.bufferedTime = max(self.bufferedTime, self.duration * pct)
-                        }
-                        if pct >= 0.85, !self.didTriggerNextPrefetchForCurrent {
-                            self.scheduleNextTrackPrefetchIfReady(for: track)
-                        }
+                        self.progress.update(cacheDownloadProgress: pct)
                     }
                 },
                 onCached: { [weak self] finalURL in
                     Task { @MainActor [weak self] in
                         guard let self = self, self.currentTrack?.id == trackId else { return }
                         self.cachedLocalURLForCurrentTrack = finalURL
-                        if self.duration > 0 {
-                            self.bufferedTime = self.duration
-                        }
+                        self.progress.update(cacheDownloadProgress: 1.0)
                         if !self.didTriggerNextPrefetchForCurrent {
                             self.scheduleNextTrackPrefetchIfReady(for: track)
                         }
@@ -685,7 +762,7 @@ final class AudioPlayerManager: ObservableObject {
     private func startAVPlayer(withAsset asset: AVURLAsset, track: TrackDto) async {
         cleanupPlayer()
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 300
+        item.preferredForwardBufferDuration = asset.url.isFileURL ? 0 : 30
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
         let newPlayer = AVPlayer(playerItem: item)
@@ -693,7 +770,7 @@ final class AudioPlayerManager: ObservableObject {
         self.player = newPlayer
 
         if isPlayingFromCache && duration > 0 {
-            bufferedTime = duration
+            progress.update(bufferedTime: duration, cacheDownloadProgress: 1.0)
         }
 
         itemStatusObserver = item.observe(\.status, options: [.new, .initial]) { [weak self] observedItem, _ in
@@ -704,10 +781,12 @@ final class AudioPlayerManager: ObservableObject {
                     self.isLoading = false
                     let durSec = observedItem.duration.seconds
                     if durSec.isFinite && durSec > 0 {
-                        self.duration = durSec
+                        self.progress.update(duration: durSec)
                     }
                     if self.isPlayingFromCache {
-                        self.bufferedTime = self.duration
+                        self.progress.update(bufferedTime: self.duration, cacheDownloadProgress: 1.0)
+                    } else {
+                        self.updateBufferedTime(for: observedItem, track: track)
                     }
                     if self.pendingResumeTime > 0.5 {
                         let target = self.pendingResumeTime
@@ -745,10 +824,17 @@ final class AudioPlayerManager: ObservableObject {
         timeControlObserver = newPlayer.observe(\.timeControlStatus, options: [.new, .initial]) { [weak self] observedPlayer, _ in
             Task { @MainActor in
                 guard let self = self, self.player === observedPlayer else { return }
-                let waiting = observedPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                let status = observedPlayer.timeControlStatus
+                let waiting = status == .waitingToPlayAtSpecifiedRate
                 if self.isBuffering != waiting {
                     self.isBuffering = waiting
                     self.updateNowPlayingInfo()
+                }
+                if waiting && self.isPlaying && !self.isLoading && !self.isSeeking {
+                    self.startStallWatchdog(for: track)
+                } else if status == .playing {
+                    self.stallWatchdogTask?.cancel()
+                    self.stallWatchdogTask = nil
                 }
             }
         }
@@ -765,12 +851,18 @@ final class AudioPlayerManager: ObservableObject {
             Task { @MainActor in
                 guard let self = self, let currentItem = self.player?.currentItem else { return }
                 let sec = cmTime.seconds
+                let dur = currentItem.duration.seconds
+                let resolvedDur: Double? = (dur.isFinite && dur > 0) ? dur : nil
+
                 if !self.isSeeking && sec.isFinite && sec >= 0 {
-                    self.currentTime = sec
+                    self.progress.update(currentTime: sec, duration: resolvedDur)
+                    if self.isPlaying && !self.isBuffering && abs(sec - self.lastProgressAdvanceTime) >= 1.5 {
+                        self.stallRecoveryAttempts = 0
+                        self.lastProgressAdvanceTime = sec
+                    }
                     self.syncCurrentLyricLine(at: sec)
-                }
-                if let dur = self.player?.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
-                    self.duration = dur
+                } else if let resolvedDur = resolvedDur {
+                    self.progress.update(duration: resolvedDur)
                 }
                 self.updateBufferedTime(for: currentItem, track: track)
             }
@@ -784,29 +876,48 @@ final class AudioPlayerManager: ObservableObject {
 
     private func updateBufferedTime(for item: AVPlayerItem, track: TrackDto) {
         if isPlayingFromCache {
-            if duration > 0 {
-                bufferedTime = duration
-            }
+            progress.update(
+                bufferedTime: duration > 0 ? duration : currentTime,
+                cacheDownloadProgress: 1.0
+            )
             if !didTriggerNextPrefetchForCurrent {
                 scheduleNextTrackPrefetchIfReady(for: track)
             }
             return
         }
 
-        let ranges = item.loadedTimeRanges.map { $0.timeRangeValue }
-        guard !ranges.isEmpty else { return }
+        let now = currentTime
+        let sortedRanges = item.loadedTimeRanges
+            .map { $0.timeRangeValue }
+            .compactMap { range -> (start: Double, end: Double)? in
+                let start = range.start.seconds
+                let len = range.duration.seconds
+                guard start.isFinite, len.isFinite, len > 0 else { return nil }
+                return (start, start + len)
+            }
+            .sorted { $0.start < $1.start }
 
-        var maxLoadedEnd = currentTime
-        for range in ranges {
-            let start = range.start.seconds
-            let end = start + range.duration.seconds
-            if end.isFinite && start <= currentTime + 2.0 && end > maxLoadedEnd {
-                maxLoadedEnd = end
+        var contiguousEnd = now
+        var matched = false
+        for range in sortedRanges {
+            if !matched {
+                if range.start <= now + 0.35 && range.end > now {
+                    contiguousEnd = max(now, range.end)
+                    matched = true
+                }
+            } else if range.start <= contiguousEnd + 0.35 {
+                contiguousEnd = max(contiguousEnd, range.end)
+            } else {
+                break
             }
         }
-        bufferedTime = min(duration > 0 ? duration : maxLoadedEnd, max(bufferedTime, maxLoadedEnd))
 
-        if !didTriggerNextPrefetchForCurrent && (bufferedTime - currentTime >= 20 || (duration > 0 && bufferedTime >= duration - 5)) {
+        let resolvedBuffered = min(duration > 0 ? duration : contiguousEnd, max(now, contiguousEnd))
+        progress.update(bufferedTime: resolvedBuffered)
+
+        if !didTriggerNextPrefetchForCurrent &&
+            !isBuffering &&
+            (resolvedBuffered - now >= 25 || (duration > 0 && resolvedBuffered >= duration - 3)) {
             scheduleNextTrackPrefetchIfReady(for: track)
         }
     }
@@ -937,6 +1048,8 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func cleanupPlayer() {
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
         if let observer = timeObserver, let player = player {
             player.removeTimeObserver(observer)
         }
@@ -980,6 +1093,9 @@ final class AudioPlayerManager: ObservableObject {
         let idx = LyricsParser.activeIndex(in: lyrics, at: time)
         if idx != lastLyricIndex || forceUpdateNowPlaying {
             lastLyricIndex = idx
+            if currentLyricIndex != idx {
+                currentLyricIndex = idx
+            }
             currentLyricLine = idx.flatMap { i in i < lyrics.count ? lyrics[i] : nil }
             updateNowPlayingInfo()
         }

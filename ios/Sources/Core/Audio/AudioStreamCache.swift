@@ -26,16 +26,19 @@ private final class StreamDownloadDelegate: NSObject, URLSessionDownloadDelegate
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let task = self.session.downloadTask(with: request)
-                taskHolder.value = task
                 self.lock.lock()
+                taskHolder.value = task
                 self.completions[task.taskIdentifier] = { result in
                     continuation.resume(with: result)
                 }
                 self.lock.unlock()
                 task.resume()
+                if Task.isCancelled {
+                    task.cancel()
+                }
             }
         } onCancel: {
-            taskHolder.value?.cancel()
+            taskHolder.cancel()
         }
     }
 
@@ -49,6 +52,14 @@ private final class StreamDownloadDelegate: NSObject, URLSessionDownloadDelegate
         do {
             try? FileManager.default.removeItem(at: tempCopy)
             try FileManager.default.moveItem(at: location, to: tempCopy)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: tempCopy.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let expected = downloadTask.countOfBytesExpectedToReceive
+            if expected > 0 && size < expected {
+                try? FileManager.default.removeItem(at: tempCopy)
+                finish(taskId: downloadTask.taskIdentifier, result: .failure(URLError(.networkConnectionLost)))
+                return
+            }
             finish(taskId: downloadTask.taskIdentifier, result: .success(tempCopy))
         } catch {
             finish(taskId: downloadTask.taskIdentifier, result: .failure(error))
@@ -59,7 +70,6 @@ private final class StreamDownloadDelegate: NSObject, URLSessionDownloadDelegate
         if let error = error {
             finish(taskId: task.taskIdentifier, result: .failure(error))
         } else {
-            // Fallback in case didFinishDownloadingTo wasn't called
             finish(taskId: task.taskIdentifier, result: .failure(URLError(.unknown)))
         }
     }
@@ -72,8 +82,63 @@ private final class StreamDownloadDelegate: NSObject, URLSessionDownloadDelegate
     }
 }
 
-private final class Box<T>: @unchecked Sendable {
-    var value: T?
+private final class Box<T: AnyObject>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: T?
+
+    var value: T? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _value
+        }
+        set {
+            lock.lock()
+            _value = newValue
+            lock.unlock()
+        }
+    }
+
+    func cancel() {
+        (value as? URLSessionTask)?.cancel()
+    }
+}
+
+private final class StreamCacheIndex: @unchecked Sendable {
+    private let lock = NSLock()
+    private var map: [String: URL] = [:]
+
+    func url(for prefix: String) -> URL? {
+        lock.lock()
+        defer { lock.unlock() }
+        return map[prefix]
+    }
+
+    func setURL(_ url: URL, for prefix: String) {
+        lock.lock()
+        map[prefix] = url
+        lock.unlock()
+    }
+
+    func removeIfMatching(_ url: URL, for prefix: String) {
+        lock.lock()
+        if map[prefix] == url {
+            map.removeValue(forKey: prefix)
+        }
+        lock.unlock()
+    }
+
+    func replaceAll(_ newMap: [String: URL]) {
+        lock.lock()
+        map = newMap
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        map.removeAll()
+        lock.unlock()
+    }
 }
 
 @MainActor
@@ -101,6 +166,8 @@ final class AudioStreamCache: ObservableObject {
     private let cacheDir: URL
     private let maxCacheBytes: Int64 = 400 * 1024 * 1024
     private let downloader = StreamDownloadDelegate()
+    private let ioQueue = DispatchQueue(label: "com.dlmusic.lossless.streamcache.io", qos: .utility)
+    private let cacheIndex = StreamCacheIndex()
     private var inFlightTasks: [String: Task<URL?, Never>] = [:]
 
     private init() {
@@ -125,40 +192,62 @@ final class AudioStreamCache: ObservableObject {
     }
 
     func commitCompletedCacheFile(at url: URL, trackKey: String, quality: String) {
-        var destVar = url
-        var res = URLResourceValues()
-        res.contentModificationDate = Date()
-        try? destVar.setResourceValues(res)
-        let prefix = Self.hashPrefix(trackKey: trackKey.trimmingCharacters(in: .whitespacesAndNewlines), quality: quality)
-        pruneLRUIfNeeded(preserving: prefix)
-        refreshCacheSize()
+        let trimmedKey = trackKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else { return }
+        let prefix = Self.hashPrefix(trackKey: trimmedKey, quality: quality)
+
+        cacheIndex.setURL(url, for: prefix)
+
+        let dir = cacheDir
+        let limit = maxCacheBytes
+        ioQueue.async { [weak self] in
+            guard let self = self else { return }
+            var destVar = url
+            var res = URLResourceValues()
+            res.contentModificationDate = Date()
+            try? destVar.setResourceValues(res)
+            let result = Self.scanAndPrune(cacheDir: dir, maxCacheBytes: limit, preserving: prefix)
+            self.cacheIndex.replaceAll(result.index)
+            Task { @MainActor [weak self] in
+                self?.totalCacheBytes = result.totalBytes
+            }
+        }
     }
 
     func cachedFileURL(trackKey: String, quality: String) -> URL? {
         let trimmedKey = trackKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return nil }
         let prefix = Self.hashPrefix(trackKey: trimmedKey, quality: quality)
-        guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: cacheDir,
-            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return nil
-        }
 
-        for fileURL in contents {
-            if fileURL.deletingPathExtension().lastPathComponent == prefix {
-                let attrs = try? fileURL.resourceValues(forKeys: [.fileSizeKey])
-                if let size = attrs?.fileSize, size >= 4096 {
-                    var mutableURL = fileURL
-                    var res = URLResourceValues()
-                    res.contentModificationDate = Date()
-                    try? mutableURL.setResourceValues(res)
-                    return fileURL
-                } else {
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
+        guard let fileURL = cacheIndex.url(for: prefix) else { return nil }
+        ioQueue.async { [weak self] in
+            guard let self = self else { return }
+            let attrs = try? fileURL.resourceValues(forKeys: [.fileSizeKey])
+            if let size = attrs?.fileSize, size >= 4096 {
+                var mutableURL = fileURL
+                var res = URLResourceValues()
+                res.contentModificationDate = Date()
+                try? mutableURL.setResourceValues(res)
+            } else {
+                try? FileManager.default.removeItem(at: fileURL)
+                self.cacheIndex.removeIfMatching(fileURL, for: prefix)
             }
+        }
+        return fileURL
+    }
+
+    func verifiedCachedFileURL(trackKey: String, quality: String) -> URL? {
+        guard let url = cachedFileURL(trackKey: trackKey, quality: quality) else { return nil }
+        let trimmedKey = trackKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = Self.hashPrefix(trackKey: trimmedKey, quality: quality)
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let size = (attrs[.size] as? NSNumber)?.int64Value,
+           size >= 4096 {
+            return url
+        }
+        cacheIndex.removeIfMatching(url, for: prefix)
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: url)
         }
         return nil
     }
@@ -167,52 +256,79 @@ final class AudioStreamCache: ObservableObject {
         let trimmedKey = trackKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else { return nil }
 
-        if let existing = cachedFileURL(trackKey: trimmedKey, quality: quality) {
+        if let existing = verifiedCachedFileURL(trackKey: trimmedKey, quality: quality) {
             return existing
         }
 
         let prefix = Self.hashPrefix(trackKey: trimmedKey, quality: quality)
+        let targetTask: Task<URL?, Never>
         if let existingTask = inFlightTasks[prefix] {
-            return await existingTask.value
-        }
+            targetTask = existingTask
+        } else {
+            let safeExt = ext.trimmingCharacters(in: CharacterSet.alphanumerics.inverted).lowercased()
+            let finalExt = safeExt.isEmpty ? "flac" : safeExt
+            let destination = cacheDir.appendingPathComponent("\(prefix).\(finalExt)")
+            let dir = cacheDir
+            let limit = maxCacheBytes
 
-        let safeExt = ext.trimmingCharacters(in: CharacterSet.alphanumerics.inverted).lowercased()
-        let finalExt = safeExt.isEmpty ? "flac" : safeExt
-        let destination = cacheDir.appendingPathComponent("\(prefix).\(finalExt)")
+            let createdTask = Task<URL?, Never> { [weak self] in
+                guard let self = self else { return nil }
+                defer {
+                    self.inFlightTasks.removeValue(forKey: prefix)
+                }
+                do {
+                    let tempFile = try await self.downloader.download(url: url, headers: headers)
+                    if Task.isCancelled {
+                        try? FileManager.default.removeItem(at: tempFile)
+                        return nil
+                    }
 
-        let task = Task<URL?, Never> { [weak self] in
-            guard let self = self else { return nil }
-            defer {
-                self.inFlightTasks.removeValue(forKey: prefix)
-            }
-            do {
-                let tempFile = try await self.downloader.download(url: url, headers: headers)
-                defer { try? FileManager.default.removeItem(at: tempFile) }
+                    let movedURL: URL? = await withCheckedContinuation { continuation in
+                        self.ioQueue.async { [weak self] in
+                            defer { try? FileManager.default.removeItem(at: tempFile) }
+                            guard let self = self else {
+                                continuation.resume(returning: nil)
+                                return
+                            }
+                            let attrs = try? FileManager.default.attributesOfItem(atPath: tempFile.path)
+                            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                            guard size >= 4096 else {
+                                continuation.resume(returning: nil)
+                                return
+                            }
+                            do {
+                                try? FileManager.default.removeItem(at: destination)
+                                try FileManager.default.moveItem(at: tempFile, to: destination)
+                                var destVar = destination
+                                var res = URLResourceValues()
+                                res.contentModificationDate = Date()
+                                try? destVar.setResourceValues(res)
 
-                let attrs = try? FileManager.default.attributesOfItem(atPath: tempFile.path)
-                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-                guard size >= 4096 else {
+                                let scan = Self.scanAndPrune(cacheDir: dir, maxCacheBytes: limit, preserving: prefix)
+                                self.cacheIndex.replaceAll(scan.index)
+                                Task { @MainActor [weak self] in
+                                    self?.totalCacheBytes = scan.totalBytes
+                                }
+                                continuation.resume(returning: destination)
+                            } catch {
+                                continuation.resume(returning: nil)
+                            }
+                        }
+                    }
+                    return movedURL
+                } catch {
                     return nil
                 }
-                if Task.isCancelled { return nil }
-
-                try? FileManager.default.removeItem(at: destination)
-                try FileManager.default.moveItem(at: tempFile, to: destination)
-                var destVar = destination
-                var res = URLResourceValues()
-                res.contentModificationDate = Date()
-                try? destVar.setResourceValues(res)
-
-                self.pruneLRUIfNeeded(preserving: prefix)
-                self.refreshCacheSize()
-                return destination
-            } catch {
-                return nil
             }
+            inFlightTasks[prefix] = createdTask
+            targetTask = createdTask
         }
 
-        inFlightTasks[prefix] = task
-        return await task.value
+        return await withTaskCancellationHandler {
+            await targetTask.value
+        } onCancel: {
+            targetTask.cancel()
+        }
     }
 
     func cancelAllPrefetches() {
@@ -223,39 +339,67 @@ final class AudioStreamCache: ObservableObject {
     }
 
     func refreshCacheSize() {
+        let dir = cacheDir
+        ioQueue.async { [weak self] in
+            guard let self = self else { return }
+            let result = Self.scanIndex(cacheDir: dir)
+            self.cacheIndex.replaceAll(result.index)
+            Task { @MainActor [weak self] in
+                self?.totalCacheBytes = result.totalBytes
+            }
+        }
+    }
+
+    func clearCache() {
+        cancelAllPrefetches()
+        cacheIndex.removeAll()
+        totalCacheBytes = 0
+
+        let dir = cacheDir
+        ioQueue.async {
+            if let contents = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for url in contents {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func scanIndex(cacheDir: URL) -> (index: [String: URL], totalBytes: Int64) {
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: cacheDir,
             includingPropertiesForKeys: [.fileSizeKey],
             options: [.skipsHiddenFiles]
         ) else {
-            totalCacheBytes = 0
-            return
+            return ([:], 0)
         }
+        var index: [String: URL] = [:]
         var sum: Int64 = 0
         for fileURL in contents {
-            if let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
-                sum += Int64(size)
+            let size = Int64((try? fileURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            if size >= 4096 {
+                let prefix = fileURL.deletingPathExtension().lastPathComponent
+                index[prefix] = fileURL
+                sum += size
+            } else {
+                try? FileManager.default.removeItem(at: fileURL)
             }
         }
-        totalCacheBytes = sum
+        return (index, sum)
     }
 
-    func clearCache() {
-        cancelAllPrefetches()
-        if let contents = try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil) {
-            for url in contents {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-        totalCacheBytes = 0
-    }
-
-    private func pruneLRUIfNeeded(preserving protectedPrefix: String) {
+    nonisolated private static func scanAndPrune(
+        cacheDir: URL,
+        maxCacheBytes: Int64,
+        preserving protectedPrefix: String
+    ) -> (index: [String: URL], totalBytes: Int64) {
         guard let contents = try? FileManager.default.contentsOfDirectory(
             at: cacheDir,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
-        ) else { return }
+        ) else {
+            return ([:], 0)
+        }
 
         struct Entry {
             let url: URL
@@ -269,18 +413,32 @@ final class AudioStreamCache: ObservableObject {
         for url in contents {
             let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let size = Int64(vals?.fileSize ?? 0)
+            if size < 4096 {
+                try? FileManager.default.removeItem(at: url)
+                continue
+            }
             let mtime = vals?.contentModificationDate ?? Date.distantPast
             total += size
             entries.append(Entry(url: url, size: size, mtime: mtime, prefix: url.deletingPathExtension().lastPathComponent))
         }
 
-        guard total > maxCacheBytes else { return }
-        let sorted = entries.sorted { $0.mtime < $1.mtime }
-        for entry in sorted {
-            if total <= maxCacheBytes { break }
-            if entry.prefix == protectedPrefix { continue }
-            try? FileManager.default.removeItem(at: entry.url)
-            total -= entry.size
+        if total > maxCacheBytes {
+            let sorted = entries.sorted { $0.mtime < $1.mtime }
+            var removedURLs = Set<URL>()
+            for entry in sorted {
+                if total <= maxCacheBytes { break }
+                if entry.prefix == protectedPrefix { continue }
+                try? FileManager.default.removeItem(at: entry.url)
+                total -= entry.size
+                removedURLs.insert(entry.url)
+            }
+            entries.removeAll { removedURLs.contains($0.url) }
         }
+
+        var index: [String: URL] = [:]
+        for entry in entries {
+            index[entry.prefix] = entry.url
+        }
+        return (index, max(0, total))
     }
 }

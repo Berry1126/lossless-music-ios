@@ -10,6 +10,7 @@ final class LocalStreamingProxy: NSObject {
     private var port: UInt16 = 0
     private var sessions: [String: ProxyStreamSession] = [:]
     private var taskToSession: [Int: ProxyStreamSession] = [:]
+    private var passthroughTasks: [Int: RangePassthroughBridge] = [:]
     private var urlSession: URLSession!
     private var listenerReadyWaiters: [(UInt16?) -> Void] = []
 
@@ -80,8 +81,13 @@ final class LocalStreamingProxy: NSObject {
         if let taskId = session?.taskIdentifier {
             taskToSession.removeValue(forKey: taskId)
         }
+        let matchingBridges = passthroughTasks.filter { $0.value.sessionId == id }
+        for (taskId, _) in matchingBridges {
+            passthroughTasks.removeValue(forKey: taskId)
+        }
         lock.unlock()
         session?.cancel()
+        matchingBridges.values.forEach { $0.cancel() }
     }
 
     private func ensureListenerReady() async -> UInt16? {
@@ -177,7 +183,24 @@ final class LocalStreamingProxy: NSObject {
         }
     }
 
+    private static func isConnectionClosed(_ conn: NWConnection) -> Bool {
+        switch conn.state {
+        case .cancelled, .failed:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func handleNewConnection(_ conn: NWConnection) {
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .cancelled, .failed:
+                break
+            default:
+                break
+            }
+        }
         conn.start(queue: queue)
         receiveHTTPRequest(on: conn, buffer: Data())
     }
@@ -299,15 +322,19 @@ final class LocalStreamingProxy: NSObject {
         on conn: NWConnection
     ) {
         let endByte = min(range.end, snap.totalLength - 1)
-        let contentLen = max(0, endByte - range.start + 1)
-        var respHeaders = "HTTP/1.1 206 Partial Content\r\n"
-        respHeaders += "Content-Type: \(snap.contentType)\r\n"
-        respHeaders += "Accept-Ranges: bytes\r\n"
-        respHeaders += "Content-Length: \(contentLen)\r\n"
-        respHeaders += "Content-Range: bytes \(range.start)-\(endByte)/\(snap.totalLength)\r\n"
-        respHeaders += "Connection: close\r\n\r\n"
+        guard endByte >= range.start else {
+            sendSimpleStatus("416 Range Not Satisfiable", extraHeaders: ["Content-Range: bytes */\(snap.totalLength)"], on: conn)
+            return
+        }
 
         if method == "HEAD" {
+            let contentLen = max(0, endByte - range.start + 1)
+            var respHeaders = "HTTP/1.1 206 Partial Content\r\n"
+            respHeaders += "Content-Type: \(snap.contentType)\r\n"
+            respHeaders += "Accept-Ranges: bytes\r\n"
+            respHeaders += "Content-Length: \(contentLen)\r\n"
+            respHeaders += "Content-Range: bytes \(range.start)-\(endByte)/\(snap.totalLength)\r\n"
+            respHeaders += "Connection: close\r\n\r\n"
             conn.send(content: Data(respHeaders.utf8), isComplete: true, completion: .contentProcessed { _ in
                 conn.cancel()
             })
@@ -321,31 +348,45 @@ final class LocalStreamingProxy: NSObject {
         }
         req.setValue("bytes=\(range.start)-\(endByte)", forHTTPHeaderField: "Range")
 
-        let task = URLSession.shared.dataTask(with: req) { data, response, error in
-            guard error == nil,
-                  let http = response as? HTTPURLResponse,
-                  (200...299).contains(http.statusCode),
-                  let body = data else {
-                self.queue.async {
-                    self.sendSimpleStatus("502 Bad Gateway", on: conn)
+        let dataTask = urlSession.dataTask(with: req)
+        let bridge = RangePassthroughBridge(
+            sessionId: session.id,
+            conn: conn,
+            task: dataTask,
+            requestedStart: range.start,
+            requestedEnd: endByte,
+            knownTotalLength: snap.totalLength,
+            fallbackContentType: snap.contentType,
+            proxyQueue: queue
+        )
+
+        lock.lock()
+        passthroughTasks[dataTask.taskIdentifier] = bridge
+        lock.unlock()
+
+        conn.stateUpdateHandler = { [weak self, weak bridge] state in
+            switch state {
+            case .cancelled, .failed:
+                if let taskId = bridge?.task.taskIdentifier {
+                    self?.lock.lock()
+                    self?.passthroughTasks.removeValue(forKey: taskId)
+                    self?.lock.unlock()
                 }
-                return
-            }
-            var adjustedHeaders = "HTTP/1.1 206 Partial Content\r\n"
-            adjustedHeaders += "Content-Type: \(snap.contentType)\r\n"
-            adjustedHeaders += "Accept-Ranges: bytes\r\n"
-            adjustedHeaders += "Content-Length: \(body.count)\r\n"
-            adjustedHeaders += "Content-Range: bytes \(range.start)-\(range.start + Int64(body.count) - 1)/\(snap.totalLength)\r\n"
-            adjustedHeaders += "Connection: close\r\n\r\n"
-            var payload = Data(adjustedHeaders.utf8)
-            payload.append(body)
-            self.queue.async {
-                conn.send(content: payload, isComplete: true, completion: .contentProcessed { _ in
-                    conn.cancel()
-                })
+                bridge?.cancel()
+            default:
+                break
             }
         }
-        task.resume()
+
+        if Self.isConnectionClosed(conn) {
+            lock.lock()
+            passthroughTasks.removeValue(forKey: dataTask.taskIdentifier)
+            lock.unlock()
+            bridge.cancel()
+            return
+        }
+
+        dataTask.resume()
     }
 
     private func serveProgressiveFromDisk(
@@ -394,6 +435,18 @@ final class LocalStreamingProxy: NSObject {
         }
 
         let readerState = ConnectionReaderState(cursor: startOffset, endOffsetInclusive: endOffsetInclusive)
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .cancelled, .failed:
+                readerState.close()
+            default:
+                break
+            }
+        }
+        if Self.isConnectionClosed(conn) {
+            readerState.close()
+            return
+        }
         conn.send(content: Data(headerText.utf8), completion: .contentProcessed { [weak self] error in
             guard let self = self, error == nil else {
                 readerState.close()
@@ -405,7 +458,7 @@ final class LocalStreamingProxy: NSObject {
     }
 
     private func pumpNextChunk(session: ProxyStreamSession, state: ConnectionReaderState, on conn: NWConnection) {
-        if conn.state == .cancelled {
+        if Self.isConnectionClosed(conn) {
             state.close()
             return
         }
@@ -436,7 +489,7 @@ final class LocalStreamingProxy: NSObject {
 
         let availableEnd = snap.isCompleted ? targetLimit : min(targetLimit, snap.downloadedLength)
         if state.cursor < availableEnd {
-            let chunkLen = Int(min(65536, availableEnd - state.cursor))
+            let chunkLen = Int(min(131072, availableEnd - state.cursor))
             if let data = state.readChunk(from: snap.activeFileURL, fallbackURL: session.finalCacheURL, offset: state.cursor, length: chunkLen), !data.isEmpty {
                 state.cursor += Int64(data.count)
                 conn.send(content: data, completion: .contentProcessed { [weak self] error in
@@ -517,8 +570,30 @@ extension LocalStreamingProxy: URLSessionDataDelegate {
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
         lock.lock()
-        let proxySession = taskToSession[dataTask.taskIdentifier]
+        let passthrough = passthroughTasks[dataTask.taskIdentifier]
+        let proxySession = passthrough == nil ? taskToSession[dataTask.taskIdentifier] : nil
         lock.unlock()
+
+        if let bridge = passthrough {
+            guard let http = response as? HTTPURLResponse else {
+                lock.lock()
+                passthroughTasks.removeValue(forKey: dataTask.taskIdentifier)
+                lock.unlock()
+                bridge.failAndSend502(proxy: self)
+                completionHandler(.cancel)
+                return
+            }
+            let accepted = bridge.handleResponse(http, proxy: self)
+            if !accepted {
+                lock.lock()
+                passthroughTasks.removeValue(forKey: dataTask.taskIdentifier)
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            completionHandler(.allow)
+            return
+        }
 
         guard let proxySession = proxySession else {
             completionHandler(.cancel)
@@ -548,16 +623,291 @@ extension LocalStreamingProxy: URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         lock.lock()
-        let proxySession = taskToSession[dataTask.taskIdentifier]
+        let passthrough = passthroughTasks[dataTask.taskIdentifier]
+        let proxySession = passthrough == nil ? taskToSession[dataTask.taskIdentifier] : nil
         lock.unlock()
+
+        if let bridge = passthrough {
+            bridge.forwardData(data)
+            return
+        }
         proxySession?.appendData(data)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
-        let proxySession = taskToSession.removeValue(forKey: task.taskIdentifier)
+        let passthrough = passthroughTasks.removeValue(forKey: task.taskIdentifier)
+        let proxySession = passthrough == nil ? taskToSession.removeValue(forKey: task.taskIdentifier) : nil
         lock.unlock()
+
+        if let bridge = passthrough {
+            bridge.complete(error: error, proxy: self)
+            return
+        }
         proxySession?.complete(error: error)
+    }
+}
+
+private final class RangePassthroughBridge {
+    let sessionId: String
+    let conn: NWConnection
+    let task: URLSessionDataTask
+    let requestedStart: Int64
+    let requestedEnd: Int64
+    let knownTotalLength: Int64
+    let fallbackContentType: String
+    let proxyQueue: DispatchQueue
+
+    private let lock = NSLock()
+    private var headersSent = false
+    private var isClosed = false
+    private var remainingExpectedBytes: Int64 = Int64.max
+    private var inFlightBytes: Int = 0
+    private var isSuspended = false
+
+    init(
+        sessionId: String,
+        conn: NWConnection,
+        task: URLSessionDataTask,
+        requestedStart: Int64,
+        requestedEnd: Int64,
+        knownTotalLength: Int64,
+        fallbackContentType: String,
+        proxyQueue: DispatchQueue
+    ) {
+        self.sessionId = sessionId
+        self.conn = conn
+        self.task = task
+        self.requestedStart = requestedStart
+        self.requestedEnd = requestedEnd
+        self.knownTotalLength = knownTotalLength
+        self.fallbackContentType = fallbackContentType
+        self.proxyQueue = proxyQueue
+    }
+
+    func handleResponse(_ http: HTTPURLResponse, proxy: LocalStreamingProxy) -> Bool {
+        let ctRaw = http.value(forHTTPHeaderField: "Content-Type")?
+            .split(separator: ";").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let contentType = (ctRaw?.isEmpty == false && ctRaw?.lowercased() != "application/octet-stream")
+            ? ctRaw!
+            : fallbackContentType
+
+        var headerString: String?
+        var expectedToSend: Int64 = Int64.max
+
+        if http.statusCode == 206 {
+            guard let cr = http.value(forHTTPHeaderField: "Content-Range"),
+                  let parsed = Self.parseContentRange(cr),
+                  parsed.start == requestedStart,
+                  parsed.end >= parsed.start else {
+                failAndSend502(proxy: proxy)
+                return false
+            }
+            let clampedEnd = min(parsed.end, requestedEnd)
+            let contentLen = clampedEnd - requestedStart + 1
+            let totalStr = parsed.total > 0 ? "\(parsed.total)" : (knownTotalLength > 0 ? "\(knownTotalLength)" : "*")
+            expectedToSend = contentLen
+            var h = "HTTP/1.1 206 Partial Content\r\n"
+            h += "Content-Type: \(contentType)\r\n"
+            h += "Accept-Ranges: bytes\r\n"
+            h += "Content-Length: \(contentLen)\r\n"
+            h += "Content-Range: bytes \(requestedStart)-\(clampedEnd)/\(totalStr)\r\n"
+            h += "Connection: close\r\n\r\n"
+            headerString = h
+        } else if http.statusCode == 200 && requestedStart == 0 {
+            let upstreamLen = http.expectedContentLength
+            if upstreamLen > 0 {
+                let clampedEnd = min(requestedEnd, upstreamLen - 1)
+                let contentLen = max(0, clampedEnd + 1)
+                let totalLen = knownTotalLength > 0 ? knownTotalLength : upstreamLen
+                expectedToSend = contentLen
+                var h = "HTTP/1.1 206 Partial Content\r\n"
+                h += "Content-Type: \(contentType)\r\n"
+                h += "Accept-Ranges: bytes\r\n"
+                h += "Content-Length: \(contentLen)\r\n"
+                h += "Content-Range: bytes 0-\(clampedEnd)/\(totalLen)\r\n"
+                h += "Connection: close\r\n\r\n"
+                headerString = h
+            } else {
+                expectedToSend = max(0, requestedEnd - requestedStart + 1)
+                var h = "HTTP/1.1 200 OK\r\n"
+                h += "Content-Type: \(contentType)\r\n"
+                h += "Accept-Ranges: bytes\r\n"
+                h += "Connection: close\r\n\r\n"
+                headerString = h
+            }
+        } else {
+            failAndSend502(proxy: proxy)
+            return false
+        }
+
+        lock.lock()
+        guard !isClosed, let finalHeader = headerString else {
+            lock.unlock()
+            return false
+        }
+        headersSent = true
+        remainingExpectedBytes = expectedToSend
+        lock.unlock()
+
+        proxyQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.conn.send(content: Data(finalHeader.utf8), completion: .contentProcessed { [weak self] error in
+                if error != nil {
+                    self?.cancel()
+                }
+            })
+        }
+        return true
+    }
+
+    func forwardData(_ data: Data) {
+        guard !data.isEmpty else { return }
+
+        var sliceToSend: Data?
+        var shouldSuspend = false
+        var hitLimit = false
+
+        lock.lock()
+        guard !isClosed && headersSent && remainingExpectedBytes > 0 else {
+            lock.unlock()
+            return
+        }
+        let allowed = Int(min(Int64(data.count), remainingExpectedBytes))
+        if allowed > 0 {
+            sliceToSend = allowed == data.count ? data : data.subdata(in: 0..<allowed)
+            remainingExpectedBytes -= Int64(allowed)
+            inFlightBytes += allowed
+            if inFlightBytes > 1_048_576 && !isSuspended {
+                isSuspended = true
+                shouldSuspend = true
+            }
+            if remainingExpectedBytes == 0 {
+                hitLimit = true
+            }
+        }
+        lock.unlock()
+
+        if shouldSuspend {
+            task.suspend()
+        }
+
+        guard let chunk = sliceToSend else { return }
+        let chunkLen = chunk.count
+
+        proxyQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.conn.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                guard let self = self else { return }
+                if error != nil {
+                    self.cancel()
+                    return
+                }
+                var shouldResume = false
+                self.lock.lock()
+                self.inFlightBytes = max(0, self.inFlightBytes - chunkLen)
+                if !self.isClosed && self.isSuspended && self.inFlightBytes < 524_288 {
+                    self.isSuspended = false
+                    shouldResume = true
+                }
+                self.lock.unlock()
+                if shouldResume {
+                    self.task.resume()
+                }
+            })
+        }
+
+        if hitLimit {
+            task.cancel()
+        }
+    }
+
+    func complete(error: Error?, proxy: LocalStreamingProxy) {
+        lock.lock()
+        if isClosed {
+            lock.unlock()
+            return
+        }
+        let sentHeaders = headersSent
+        let finishedExpected = remainingExpectedBytes == 0
+        isClosed = true
+        lock.unlock()
+
+        if !sentHeaders {
+            failAndSend502(proxy: proxy)
+            return
+        }
+
+        let cleanSuccess = (error == nil) || finishedExpected
+        if cleanSuccess {
+            proxyQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+                    self.conn.cancel()
+                })
+            }
+        } else {
+            proxyQueue.async { [weak self] in
+                self?.conn.cancel()
+            }
+        }
+    }
+
+    func failAndSend502(proxy: LocalStreamingProxy) {
+        lock.lock()
+        if isClosed {
+            lock.unlock()
+            return
+        }
+        let sentHeaders = headersSent
+        isClosed = true
+        lock.unlock()
+
+        task.cancel()
+        proxyQueue.async { [weak self] in
+            guard let self = self else { return }
+            if sentHeaders {
+                self.conn.cancel()
+            } else {
+                let text = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                self.conn.send(content: Data(text.utf8), isComplete: true, completion: .contentProcessed { _ in
+                    self.conn.cancel()
+                })
+            }
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        if isClosed {
+            lock.unlock()
+            return
+        }
+        isClosed = true
+        lock.unlock()
+
+        task.cancel()
+        proxyQueue.async { [weak self] in
+            self?.conn.cancel()
+        }
+    }
+
+    private static func parseContentRange(_ header: String) -> (start: Int64, end: Int64, total: Int64)? {
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("bytes ") else { return nil }
+        let body = String(trimmed.dropFirst(6))
+        let parts = body.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2 else { return nil }
+        let rangePart = parts[0].split(separator: "-", maxSplits: 1)
+        guard rangePart.count == 2,
+              let start = Int64(rangePart[0].trimmingCharacters(in: .whitespaces)),
+              let end = Int64(rangePart[1].trimmingCharacters(in: .whitespaces)) else {
+            return nil
+        }
+        let totalStr = parts[1].trimmingCharacters(in: .whitespaces)
+        let total = totalStr == "*" ? -1 : (Int64(totalStr) ?? -1)
+        return (start, end, total)
     }
 }
 
@@ -699,25 +1049,47 @@ private final class ProxyStreamSession {
 
     func appendData(_ data: Data) {
         var progressPair: (Int64, Int64)?
+        var taskToCancel: URLSessionDataTask?
+        var writeFailed = false
         lock.lock()
         guard !isCancelled && failedError == nil else {
             lock.unlock()
             return
         }
         if let handle = writeHandle {
-            try? handle.write(contentsOf: data)
+            do {
+                try handle.write(contentsOf: data)
+            } catch {
+                failedError = error
+                headersReceived = true
+                try? handle.close()
+                writeHandle = nil
+                taskToCancel = dataTask
+                dataTask = nil
+                writeFailed = true
+            }
+        } else {
+            failedError = URLError(.cannotWriteToFile)
+            headersReceived = true
+            taskToCancel = dataTask
+            dataTask = nil
+            writeFailed = true
         }
-        downloadedLength += Int64(data.count)
-        let now = Date().timeIntervalSinceReferenceDate
-        if now - lastProgressReport >= 0.25 {
-            lastProgressReport = now
-            progressPair = (downloadedLength, totalLength)
+        if !writeFailed {
+            downloadedLength += Int64(data.count)
+            let now = Date().timeIntervalSinceReferenceDate
+            if now - lastProgressReport >= 0.25 {
+                lastProgressReport = now
+                progressPair = (downloadedLength, totalLength)
+            }
         }
         let pending = waiters
         waiters.removeAll()
         lock.unlock()
 
-        if let pair = progressPair {
+        if let taskToCancel = taskToCancel {
+            taskToCancel.cancel()
+        } else if let pair = progressPair {
             onProgress(pair.0, pair.1)
         }
         pending.forEach { $0() }
@@ -768,8 +1140,8 @@ private final class ProxyStreamSession {
             return
         }
 
-        guard downloadedLength >= 4096 else {
-            failedError = URLError(.zeroByteResource)
+        guard downloadedLength >= 4096 && (totalLength <= 0 || downloadedLength >= totalLength) else {
+            failedError = downloadedLength < 4096 ? URLError(.zeroByteResource) : URLError(.networkConnectionLost)
             headersReceived = true
             let pending = waiters
             waiters.removeAll()

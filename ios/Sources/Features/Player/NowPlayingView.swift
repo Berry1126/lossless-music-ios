@@ -13,8 +13,6 @@ struct NowPlayingView: View {
     @State private var showSwitchSourceSheet = false
     @State private var showCommentsSheet = false
     @State private var showPlaylistSheet = false
-    @State private var isDraggingSlider = false
-    @State private var sliderValue: Double = 0
 
     var body: some View {
         VStack(spacing: 12) {
@@ -27,13 +25,21 @@ struct NowPlayingView: View {
 
             if let track = player.currentTrack {
                 if showLyrics {
-                    lyricsSection
+                    NowPlayingLyricsView(
+                        lyrics: player.lyrics,
+                        activeIndex: player.currentLyricIndex,
+                        showTranslated: settings.showTranslatedLyrics,
+                        onTapLine: { player.seek(to: $0) }
+                    )
                 } else {
                     artworkSection(track: track)
                 }
 
                 trackMetadataRow(track: track)
-                progressSection
+                NowPlayingProgressSection(
+                    isPlayingFromCache: player.isPlayingFromCache,
+                    onSeek: { player.seek(to: $0) }
+                )
                 transportSection
                 bottomActionsBar(track: track)
             } else {
@@ -47,7 +53,7 @@ struct NowPlayingView: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            backgroundLayer
+            NowPlayingBackgroundView(coverURL: player.currentTrack?.cover)
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueueSheet) {
@@ -71,35 +77,6 @@ struct NowPlayingView: View {
                 AddToPlaylistSheet(track: track)
             }
         }
-    }
-
-    private var backgroundLayer: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black
-                if let cover = player.currentTrack?.cover, let url = URL(string: cover) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                                .blur(radius: 55)
-                                .opacity(0.48)
-                        }
-                    }
-                }
-                LinearGradient(
-                    colors: [Color.black.opacity(0.45), Color.black.opacity(0.88)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
-        }
-        .ignoresSafeArea()
     }
 
     private var dismissSwipeGesture: some Gesture {
@@ -213,83 +190,6 @@ struct NowPlayingView: View {
         .gesture(dismissSwipeGesture)
     }
 
-    private var lyricsSection: some View {
-        Group {
-            if player.lyrics.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "text.quote")
-                        .font(.largeTitle)
-                        .foregroundColor(.white.opacity(0.45))
-                    Text(L10n.t("暂无歌词", "歌詞がありません"))
-                        .foregroundColor(.white.opacity(0.65))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                let activeIdx = LyricsParser.activeIndex(in: player.lyrics, at: player.currentTime)
-                ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(spacing: 16) {
-                            ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { idx, line in
-                                let isActive = idx == activeIdx
-                                VStack(spacing: 4) {
-                                    Text(line.text)
-                                        .font(isActive ? .title3.bold() : .body)
-                                        .foregroundColor(isActive ? .white : .white.opacity(0.46))
-                                        .multilineTextAlignment(.center)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    if settings.showTranslatedLyrics, let trans = line.translation, !trans.isEmpty {
-                                        Text(trans)
-                                            .font(.caption)
-                                            .foregroundColor(isActive ? .white.opacity(0.85) : .white.opacity(0.36))
-                                            .multilineTextAlignment(.center)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.horizontal, 8)
-                                .id(line.id)
-                                .onTapGesture {
-                                    player.seek(to: line.time)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 44)
-                    }
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.08),
-                                .init(color: .black, location: 0.92),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .onAppear {
-                        if let i = activeIdx, i < player.lyrics.count {
-                            proxy.scrollTo(player.lyrics[i].id, anchor: .center)
-                        }
-                    }
-                    .onChange(of: player.lyrics.count) { _ in
-                        if let i = activeIdx, i < player.lyrics.count {
-                            proxy.scrollTo(player.lyrics[i].id, anchor: .center)
-                        }
-                    }
-                    .onChange(of: activeIdx) { newIdx in
-                        if let i = newIdx, i < player.lyrics.count {
-                            withAnimation(.easeInOut(duration: 0.3)) {
-                                proxy.scrollTo(player.lyrics[i].id, anchor: .center)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .frame(maxHeight: .infinity)
-    }
-
     private func trackMetadataRow(track: TrackDto) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
@@ -320,69 +220,6 @@ struct NowPlayingView: View {
                     .foregroundColor(auth.isFavorite(track) ? .red : .white.opacity(0.85))
                     .frame(width: 40, height: 40)
             }
-        }
-    }
-
-    private var progressSection: some View {
-        VStack(spacing: 6) {
-            let maxVal = max(player.duration, 1)
-            let shownTime = isDraggingSlider ? sliderValue : min(player.currentTime, maxVal)
-            let playedPct = min(1, max(0, shownTime / maxVal))
-            let bufferedPct = min(1, max(playedPct, player.bufferedTime / maxVal))
-
-            GeometryReader { geo in
-                let w = max(geo.size.width, 1)
-                let barHeight: CGFloat = isDraggingSlider ? 8 : 4
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.18))
-                        .frame(height: barHeight)
-                    Capsule()
-                        .fill(Color.white.opacity(0.38))
-                        .frame(width: w * bufferedPct, height: barHeight)
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: w * playedPct, height: barHeight)
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: isDraggingSlider ? 16 : 10, height: isDraggingSlider ? 16 : 10)
-                        .shadow(color: .black.opacity(0.35), radius: 3)
-                        .offset(x: max(0, min(w - (isDraggingSlider ? 16 : 10), w * playedPct - (isDraggingSlider ? 8 : 5))))
-                }
-                .frame(height: 24)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            isDraggingSlider = true
-                            let ratio = min(1, max(0, value.location.x / w))
-                            sliderValue = ratio * maxVal
-                        }
-                        .onEnded { value in
-                            let ratio = min(1, max(0, value.location.x / w))
-                            let target = ratio * maxVal
-                            sliderValue = target
-                            player.seek(to: target)
-                            isDraggingSlider = false
-                        }
-                )
-                .animation(.easeOut(duration: 0.12), value: isDraggingSlider)
-            }
-            .frame(height: 24)
-
-            HStack {
-                Text(formatDuration(shownTime))
-                Spacer()
-                if player.isPlayingFromCache {
-                    Label(L10n.t("本地缓存", "キャッシュ"), systemImage: "bolt.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.72))
-                }
-                Spacer()
-                Text(formatDuration(player.duration))
-            }
-            .font(.caption2.monospacedDigit())
-            .foregroundColor(.white.opacity(0.65))
         }
     }
 
@@ -520,6 +357,223 @@ struct NowPlayingView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
+    }
+}
+
+private struct NowPlayingBackgroundView: View {
+    let coverURL: String?
+
+    @State private var blurredImage: UIImage?
+    @State private var loadedKey: String = ""
+
+    private var normalizedKey: String {
+        coverURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    var body: some View {
+        let syncBlurred = ImageCache.shared.cachedBlurredBackground(urlString: coverURL)
+        let displayImage = (loadedKey == normalizedKey ? blurredImage : nil) ?? syncBlurred
+
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                if let image = displayImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .opacity(0.54)
+                }
+                LinearGradient(
+                    colors: [Color.black.opacity(0.42), Color.black.opacity(0.88)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .ignoresSafeArea()
+        .task(id: normalizedKey) {
+            let key = normalizedKey
+            if let cached = ImageCache.shared.cachedBlurredBackground(urlString: coverURL) {
+                blurredImage = cached
+                loadedKey = key
+                return
+            }
+            let bg = await ImageCache.shared.loadBlurredBackground(urlString: coverURL)
+            if !Task.isCancelled {
+                blurredImage = bg
+                loadedKey = key
+            }
+        }
+    }
+}
+
+private struct NowPlayingProgressSection: View {
+    let isPlayingFromCache: Bool
+    let onSeek: (Double) -> Void
+
+    @ObservedObject private var progress = PlaybackProgressStore.shared
+    @State private var isDraggingSlider = false
+    @State private var sliderValue: Double = 0
+
+    var body: some View {
+        VStack(spacing: 6) {
+            let maxVal = max(progress.duration, 1)
+            let shownTime = isDraggingSlider ? sliderValue : min(progress.currentTime, maxVal)
+            let playedPct = min(1, max(0, shownTime / maxVal))
+            let bufferedPct = min(1, max(playedPct, progress.bufferedTime / maxVal))
+            let cachePct = min(1, max(bufferedPct, progress.cacheDownloadProgress))
+
+            GeometryReader { geo in
+                let w = max(geo.size.width, 1)
+                let barHeight: CGFloat = isDraggingSlider ? 8 : 4
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: barHeight)
+                    if !isPlayingFromCache && progress.cacheDownloadProgress > 0 {
+                        Capsule()
+                            .fill(Color.white.opacity(0.20))
+                            .frame(width: w * cachePct, height: barHeight)
+                    }
+                    Capsule()
+                        .fill(Color.white.opacity(0.44))
+                        .frame(width: w * bufferedPct, height: barHeight)
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: w * playedPct, height: barHeight)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: isDraggingSlider ? 16 : 10, height: isDraggingSlider ? 16 : 10)
+                        .shadow(color: .black.opacity(0.35), radius: 3)
+                        .offset(x: max(0, min(w - (isDraggingSlider ? 16 : 10), w * playedPct - (isDraggingSlider ? 8 : 5))))
+                }
+                .frame(height: 24)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            isDraggingSlider = true
+                            let ratio = min(1, max(0, value.location.x / w))
+                            sliderValue = ratio * maxVal
+                        }
+                        .onEnded { value in
+                            let ratio = min(1, max(0, value.location.x / w))
+                            let target = ratio * maxVal
+                            sliderValue = target
+                            onSeek(target)
+                            isDraggingSlider = false
+                        }
+                )
+                .animation(.easeOut(duration: 0.12), value: isDraggingSlider)
+            }
+            .frame(height: 24)
+
+            HStack {
+                Text(formatDuration(shownTime))
+                Spacer()
+                if isPlayingFromCache {
+                    Label(L10n.t("本地缓存", "キャッシュ"), systemImage: "bolt.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.72))
+                }
+                Spacer()
+                Text(formatDuration(progress.duration))
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundColor(.white.opacity(0.65))
+        }
+    }
+}
+
+private struct NowPlayingLyricsView: View {
+    let lyrics: [LyricLine]
+    let activeIndex: Int?
+    let showTranslated: Bool
+    let onTapLine: (Double) -> Void
+
+    private var activeLineId: UUID? {
+        guard let idx = activeIndex, idx >= 0, idx < lyrics.count else { return nil }
+        return lyrics[idx].id
+    }
+
+    var body: some View {
+        Group {
+            if lyrics.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "text.quote")
+                        .font(.largeTitle)
+                        .foregroundColor(.white.opacity(0.45))
+                    Text(L10n.t("暂无歌词", "歌詞がありません"))
+                        .foregroundColor(.white.opacity(0.65))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(spacing: 16) {
+                            ForEach(lyrics) { line in
+                                let isActive = line.id == activeLineId
+                                VStack(spacing: 4) {
+                                    Text(line.text)
+                                        .font(isActive ? .title3.bold() : .body)
+                                        .foregroundColor(isActive ? .white : .white.opacity(0.46))
+                                        .multilineTextAlignment(.center)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if showTranslated, let trans = line.translation, !trans.isEmpty {
+                                        Text(trans)
+                                            .font(.caption)
+                                            .foregroundColor(isActive ? .white.opacity(0.85) : .white.opacity(0.36))
+                                            .multilineTextAlignment(.center)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.horizontal, 8)
+                                .id(line.id)
+                                .onTapGesture {
+                                    onTapLine(line.time)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 44)
+                    }
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.08),
+                                .init(color: .black, location: 0.92),
+                                .init(color: .clear, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .onAppear {
+                        if let targetId = activeLineId {
+                            proxy.scrollTo(targetId, anchor: .center)
+                        }
+                    }
+                    .onChange(of: lyrics.count) { _ in
+                        if let targetId = activeLineId {
+                            proxy.scrollTo(targetId, anchor: .center)
+                        }
+                    }
+                    .onChange(of: activeIndex) { _ in
+                        if let targetId = activeLineId {
+                            withAnimation(.easeInOut(duration: 0.3)) {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity)
     }
 }
 
