@@ -96,7 +96,7 @@ struct ProfileView: View {
                 }
 
                 Section(L10n.t("关于", "アプリ情報")) {
-                    LabeledContent(L10n.t("版本", "バージョン"), value: "1.0.3 (46)")
+                    LabeledContent(L10n.t("版本", "バージョン"), value: "1.0.4 (46)")
                 }
 
                 if auth.isAuthenticated {
@@ -532,6 +532,16 @@ struct CommunityPoolView: View {
                         }
                         .font(.caption)
 
+                        if activeQrPlatform == "neteasemusic",
+                           let scanURL = URL(string: "orpheus://scancode"),
+                           UIApplication.shared.canOpenURL(scanURL) {
+                            Spacer()
+                            Button(L10n.t("打开扫一扫", "スキャナー起動")) {
+                                UIApplication.shared.open(scanURL)
+                            }
+                            .font(.caption)
+                        }
+
                         Spacer()
 
                         Button(L10n.t("复制授权链接", "リンクをコピー")) {
@@ -712,8 +722,8 @@ struct CommunityPoolView: View {
                         await auth.refreshQuota()
                         await auth.refreshAuth()
                         return
-                    } else if st == "expired" || st == "failed" || st == "timeout" || st == "used" || st == "canceled" || st == "cancelled" {
-                        qrStatusText = res.message ?? L10n.t("授权已过期或已取消 (\(st))", "セッションが期限切れまたはキャンセルされました (\(st))")
+                    } else if st == "expired" || st == "failed" || st == "rejected" || st == "timeout" || st == "used" || st == "canceled" || st == "cancelled" {
+                        qrStatusText = res.message ?? L10n.t("授权已过期或已拒绝 (\(st))", "セッションが期限切れまたは拒否されました (\(st))")
                         pollTask = nil
                         return
                     } else if st == "scanned" {
@@ -741,29 +751,16 @@ struct CommunityPoolView: View {
         return UIImage(data: data)
     }
 
-    private func extractQRCodePayload(fromBase64 raw: String) -> String? {
-        let cleaned: String
-        if let comma = raw.firstIndex(of: ",") {
-            cleaned = String(raw[raw.index(after: comma)...])
-        } else {
-            cleaned = raw
-        }
-        guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters) else {
+    private func percentEncodeURIComponent(_ value: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    private func detectQR(in ciImage: CIImage) -> String? {
+        guard let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
             return nil
         }
-        let ciImage: CIImage?
-        if let direct = CIImage(data: data) {
-            ciImage = direct
-        } else if let uiImg = UIImage(data: data) {
-            ciImage = CIImage(image: uiImg)
-        } else {
-            ciImage = nil
-        }
-        guard let targetImage = ciImage,
-              let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
-            return nil
-        }
-        let features = detector.features(in: targetImage)
+        let features = detector.features(in: ciImage)
         for feature in features {
             if let qr = feature as? CIQRCodeFeature,
                let msg = qr.messageString?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -774,17 +771,55 @@ struct CommunityPoolView: View {
         return nil
     }
 
+    private func extractQRCodePayload(fromBase64 raw: String) -> String? {
+        let cleaned: String
+        if let comma = raw.firstIndex(of: ",") {
+            cleaned = String(raw[raw.index(after: comma)...])
+        } else {
+            cleaned = raw
+        }
+        guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters) else {
+            return nil
+        }
+
+        if let uiImg = UIImage(data: data) {
+            let canvasSize = CGSize(width: 600, height: 600)
+            let padding: CGFloat = 48
+            let renderer = UIGraphicsImageRenderer(size: canvasSize)
+            let rendered = renderer.image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(origin: .zero, size: canvasSize))
+                ctx.cgContext.interpolationQuality = .none
+                uiImg.draw(in: CGRect(
+                    x: padding,
+                    y: padding,
+                    width: canvasSize.width - padding * 2,
+                    height: canvasSize.height - padding * 2
+                ))
+            }
+            if let ci = CIImage(image: rendered),
+               let payload = detectQR(in: ci) {
+                return payload
+            }
+        }
+
+        if let rawCI = CIImage(data: data),
+           let payload = detectQR(in: rawCI) {
+            return payload
+        }
+        return nil
+    }
+
     @discardableResult
     private func openLoginViaAppScheme(platform: String, qrURLString: String) -> Bool {
         let lowerPlat = platform.lowercased()
-        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+=?#"))
-        let encodedURL = qrURLString.addingPercentEncoding(withAllowedCharacters: allowed) ?? qrURLString
+        let encodedURL = percentEncodeURIComponent(qrURLString)
 
         var candidateURLs: [URL] = []
 
         if lowerPlat == "qqmusic" {
             let b64 = Data(qrURLString.utf8).base64EncodedString()
-            let encB64 = b64.addingPercentEncoding(withAllowedCharacters: allowed) ?? b64
+            let encB64 = percentEncodeURIComponent(b64)
             if let mqq = URL(string: "mqqapi://forward/url?url_prefix=\(encB64)&version=1&src_type=web"),
                UIApplication.shared.canOpenURL(mqq) {
                 candidateURLs.append(mqq)
@@ -793,9 +828,14 @@ struct CommunityPoolView: View {
                 candidateURLs.append(direct)
             }
         } else if lowerPlat == "neteasemusic" || lowerPlat == "netease" {
-            if let orpheus = URL(string: "orpheus://openurl?url=\(encodedURL)"),
+            let orpheusStr = "orpheus://openurl?url=\(encodedURL)"
+            if let orpheus = URL(string: orpheusStr),
                UIApplication.shared.canOpenURL(orpheus) {
                 candidateURLs.append(orpheus)
+            }
+            let encodedScheme = percentEncodeURIComponent(orpheusStr)
+            if let universal = URL(string: "https://m.music.163.com/m/applink/?scheme=\(encodedScheme)") {
+                candidateURLs.append(universal)
             }
             if let direct = URL(string: qrURLString) {
                 candidateURLs.append(direct)
