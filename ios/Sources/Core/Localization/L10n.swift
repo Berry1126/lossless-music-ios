@@ -19,25 +19,53 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
+private final class L10nCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cached: AppLanguage
+
+    init() {
+        self.cached = Self.resolveFromSystem()
+    }
+
+    static func resolveFromSystem(_ override: AppLanguage? = nil) -> AppLanguage {
+        let lang = override ?? {
+            let saved = UserDefaults.standard.string(forKey: L10n.storageKey) ?? AppLanguage.system.rawValue
+            return AppLanguage(rawValue: saved) ?? .system
+        }()
+        if lang == .ja { return .ja }
+        if lang == .zhHans { return .zhHans }
+        let preferred = Locale.preferredLanguages.first?.lowercased() ?? ""
+        return preferred.hasPrefix("ja") ? .ja : .zhHans
+    }
+
+    func get() -> AppLanguage {
+        lock.lock()
+        let val = cached
+        lock.unlock()
+        return val
+    }
+
+    func set(_ language: AppLanguage) {
+        let resolved = Self.resolveFromSystem(language)
+        lock.lock()
+        cached = resolved
+        lock.unlock()
+    }
+}
+
 enum L10n {
     static let storageKey = "dlmusic.language"
+    private static let cache = L10nCache()
+
+    static func setLanguage(_ language: AppLanguage) {
+        cache.set(language)
+    }
 
     static func resolvedLanguage() -> AppLanguage {
-        let saved = UserDefaults.standard.string(forKey: storageKey) ?? AppLanguage.system.rawValue
-        if saved == AppLanguage.ja.rawValue {
-            return .ja
-        }
-        if saved == AppLanguage.zhHans.rawValue {
-            return .zhHans
-        }
-        let preferred = Locale.preferredLanguages.first?.lowercased() ?? ""
-        if preferred.hasPrefix("ja") {
-            return .ja
-        }
-        return .zhHans
+        cache.get()
     }
 
     static func t(_ zh: String, _ ja: String) -> String {
-        resolvedLanguage() == .ja ? ja : zh
+        cache.get() == .ja ? ja : zh
     }
 }

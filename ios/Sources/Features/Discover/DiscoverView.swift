@@ -2,7 +2,6 @@ import SwiftUI
 
 struct DiscoverView: View {
     @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var player: AudioPlayerManager
     @ObservedObject private var updateService = AppUpdateService.shared
 
     @State private var homeData: DiscoverHomeData?
@@ -151,6 +150,12 @@ struct DiscoverView: View {
             }
             .task {
                 if homeData == nil {
+                    if let snapHome = APIClient.loadCachedDiscoverHomeSnapshot() {
+                        homeData = snapHome
+                    }
+                    if hotArtists.isEmpty, let snapArtists = APIClient.loadCachedHotArtistsSnapshot() {
+                        hotArtists = snapArtists
+                    }
                     await loadAll()
                 }
             }
@@ -349,22 +354,23 @@ struct DiscoverView: View {
 
     private func playlistGridCard(_ pl: CuratedPlaylistDto) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            GeometryReader { geo in
-                ZStack(alignment: .bottomTrailing) {
-                    ArtworkImage(urlString: pl.cover, size: geo.size.width, cornerRadius: 10)
-                    if let playCount = pl.playCount, !playCount.isEmpty {
-                        Label(playCount, systemImage: "headphones")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Capsule())
-                            .padding(6)
+            ZStack(alignment: .bottomTrailing) {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        FlexibleArtworkImage(urlString: pl.cover, targetSize: 180, cornerRadius: 10)
                     }
+                if let playCount = pl.playCount, !playCount.isEmpty {
+                    Label(playCount, systemImage: "headphones")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Capsule())
+                        .padding(6)
                 }
             }
-            .aspectRatio(1, contentMode: .fit)
 
             Text(pl.title)
                 .font(.subheadline.weight(.medium))
@@ -386,7 +392,6 @@ struct DiscoverView: View {
 
 struct ChartDetailView: View {
     let chart: ChartMetaDto
-    @EnvironmentObject private var player: AudioPlayerManager
     @State private var tracks: [TrackDto] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
@@ -397,7 +402,7 @@ struct ChartDetailView: View {
             if !tracks.isEmpty {
                 Button {
                     if let first = tracks.first {
-                        player.play(track: first, in: tracks)
+                        AudioPlayerManager.shared.play(track: first, in: tracks)
                     }
                 } label: {
                     Label(L10n.t("播放全部 (\(tracks.count) 首)", "すべて再生 (\(tracks.count) 曲)"), systemImage: "play.circle.fill")
@@ -410,7 +415,7 @@ struct ChartDetailView: View {
                 TrackRowView(
                     track: track,
                     index: idx,
-                    onTap: { player.play(track: track, in: tracks) },
+                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -451,19 +456,33 @@ struct RemotePlaylistDetailView: View {
     let playlistId: String
     let cover: String?
 
-    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var auth: AuthStore
     @State private var tracks: [TrackDto] = []
     @State private var displayTitle: String = ""
     @State private var isLoading = false
+    @State private var isTogglingCollect = false
+    @State private var collectMessage: String?
     @State private var errorMessage: String?
     @State private var sheetTrack: TrackDto?
 
+    private var isCollected: Bool {
+        auth.isPlaylistCollected(platform: platform, playlistId: playlistId)
+    }
+
     var body: some View {
         List {
+            if let collectMessage = collectMessage, !collectMessage.isEmpty {
+                Section {
+                    Text(collectMessage)
+                        .font(.footnote)
+                        .foregroundColor(.accentColor)
+                }
+            }
+
             if !tracks.isEmpty {
                 Button {
                     if let first = tracks.first {
-                        player.play(track: first, in: tracks)
+                        AudioPlayerManager.shared.play(track: first, in: tracks)
                     }
                 } label: {
                     Label(L10n.t("播放全部 (\(tracks.count) 首)", "すべて再生 (\(tracks.count) 曲)"), systemImage: "play.circle.fill")
@@ -476,7 +495,7 @@ struct RemotePlaylistDetailView: View {
                 TrackRowView(
                     track: track,
                     index: idx,
-                    onTap: { player.play(track: track, in: tracks) },
+                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -484,6 +503,21 @@ struct RemotePlaylistDetailView: View {
         .listStyle(.plain)
         .miniPlayerBottomInset()
         .navigationTitle(displayTitle.isEmpty ? title : displayTitle)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    toggleCollect()
+                } label: {
+                    if isTogglingCollect {
+                        ProgressView()
+                    } else {
+                        Image(systemName: isCollected ? "heart.fill" : "heart")
+                            .foregroundColor(isCollected ? .red : .primary)
+                    }
+                }
+                .disabled(isTogglingCollect)
+            }
+        }
         .overlay {
             if isLoading && tracks.isEmpty {
                 ProgressView(L10n.t("加载歌单...", "プレイリストを読み込み中..."))
@@ -505,6 +539,32 @@ struct RemotePlaylistDetailView: View {
                 }
             } catch {
                 errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func toggleCollect() {
+        guard auth.isAuthenticated else {
+            collectMessage = L10n.t("请先在「我的」页面登录后再收藏歌单", "「マイページ」でログインしてからプレイリストをお気に入り登録してください")
+            return
+        }
+        isTogglingCollect = true
+        collectMessage = nil
+        Task {
+            defer { isTogglingCollect = false }
+            do {
+                let collected = try await auth.toggleCollectPlaylist(
+                    title: displayTitle.isEmpty ? title : displayTitle,
+                    platform: platform,
+                    playlistId: playlistId,
+                    cover: cover,
+                    tracks: tracks
+                )
+                collectMessage = collected
+                    ? L10n.t("已收藏到「我的歌单」", "「マイプレイリスト」にお気に入り登録しました")
+                    : L10n.t("已取消收藏该歌单", "お気に入り登録を解除しました")
+            } catch {
+                collectMessage = error.localizedDescription
             }
         }
     }
@@ -573,7 +633,6 @@ struct HotArtistsView: View {
 
 struct ArtistDetailView: View {
     let artist: ArtistDto
-    @EnvironmentObject private var player: AudioPlayerManager
     @State private var tracks: [TrackDto] = []
     @State private var detailArtist: ArtistDto?
     @State private var isLoading = false
@@ -601,7 +660,7 @@ struct ArtistDetailView: View {
             if !tracks.isEmpty {
                 Button {
                     if let first = tracks.first {
-                        player.play(track: first, in: tracks)
+                        AudioPlayerManager.shared.play(track: first, in: tracks)
                     }
                 } label: {
                     Label(L10n.t("播放全部 (\(tracks.count) 首)", "すべて再生 (\(tracks.count) 曲)"), systemImage: "play.circle.fill")
@@ -614,7 +673,7 @@ struct ArtistDetailView: View {
                 TrackRowView(
                     track: track,
                     index: idx,
-                    onTap: { player.play(track: track, in: tracks) },
+                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -652,7 +711,6 @@ struct AlbumDetailView: View {
     let albumId: String
     let fallbackTitle: String
 
-    @EnvironmentObject private var player: AudioPlayerManager
     @State private var detail: AlbumDetailData?
     @State private var isLoading = false
     @State private var sheetTrack: TrackDto?
@@ -680,7 +738,7 @@ struct AlbumDetailView: View {
                 if !detail.tracks.isEmpty {
                     Button {
                         if let first = detail.tracks.first {
-                            player.play(track: first, in: detail.tracks)
+                            AudioPlayerManager.shared.play(track: first, in: detail.tracks)
                         }
                     } label: {
                         Label(L10n.t("播放全部 (\(detail.tracks.count) 首)", "すべて再生 (\(detail.tracks.count) 曲)"), systemImage: "play.circle.fill")
@@ -693,7 +751,7 @@ struct AlbumDetailView: View {
                     TrackRowView(
                         track: track,
                         index: idx,
-                        onTap: { player.play(track: track, in: detail.tracks) },
+                        onTap: { AudioPlayerManager.shared.play(track: track, in: detail.tracks) },
                         onAddToPlaylist: { sheetTrack = $0 }
                     )
                 }

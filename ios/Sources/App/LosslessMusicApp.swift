@@ -6,6 +6,7 @@ struct LosslessMusicApp: App {
     @StateObject private var authStore = AuthStore.shared
     @StateObject private var playerManager = AudioPlayerManager.shared
     @StateObject private var playbackProgress = PlaybackProgressStore.shared
+    @StateObject private var activeLyricStore = ActiveLyricStore.shared
     @StateObject private var downloadManager = DownloadManager.shared
     @StateObject private var roomClient = ListenRoomClient.shared
 
@@ -20,6 +21,7 @@ struct LosslessMusicApp: App {
                 .environmentObject(authStore)
                 .environmentObject(playerManager)
                 .environmentObject(playbackProgress)
+                .environmentObject(activeLyricStore)
                 .environmentObject(downloadManager)
                 .environmentObject(roomClient)
                 .task {

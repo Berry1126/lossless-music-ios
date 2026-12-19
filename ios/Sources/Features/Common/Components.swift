@@ -127,6 +127,72 @@ struct ArtworkImage: View {
     }
 }
 
+struct FlexibleArtworkImage: View {
+    let urlString: String?
+    var targetSize: CGFloat = 180
+    var cornerRadius: CGFloat = 10
+
+    @Environment(\.displayScale) private var displayScale
+    @State private var loadedImage: UIImage?
+    @State private var loadedKey: String = ""
+
+    private var cacheTaskKey: String {
+        "\(urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")#\(Int(targetSize))"
+    }
+
+    var body: some View {
+        let syncCached = ImageCache.shared.cachedImage(
+            urlString: urlString,
+            targetPointSize: targetSize,
+            scale: displayScale
+        )
+        let displayImage = (loadedKey == cacheTaskKey ? loadedImage : nil) ?? syncCached
+
+        Color.clear
+            .overlay {
+                if let image = displayImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [Color.accentColor.opacity(0.35), Color.purple.opacity(0.25)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Image(systemName: "music.note")
+                            .font(.system(size: 28))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                }
+            }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .task(id: cacheTaskKey) {
+            let key = cacheTaskKey
+            if let cached = ImageCache.shared.cachedImage(
+                urlString: urlString,
+                targetPointSize: targetSize,
+                scale: displayScale
+            ) {
+                loadedImage = cached
+                loadedKey = key
+                return
+            }
+            let img = await ImageCache.shared.loadImage(
+                urlString: urlString,
+                targetPointSize: targetSize,
+                scale: displayScale
+            )
+            if !Task.isCancelled {
+                loadedImage = img
+                loadedKey = key
+            }
+        }
+    }
+}
+
 struct QualityBadge: View {
     let text: String
 
@@ -327,6 +393,36 @@ private struct MiniPlayerProgressBar: View {
     }
 }
 
+private struct MiniPlayerTitleView: View {
+    let track: TrackDto
+    let isPlaying: Bool
+    let activeQuality: String
+    let miniPlayerLyricsEnabled: Bool
+
+    @ObservedObject private var lyricStore = ActiveLyricStore.shared
+
+    var body: some View {
+        let lyricText = lyricStore.currentLyricLine?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let showLiveLyric = miniPlayerLyricsEnabled && isPlaying && !lyricText.isEmpty
+        let primaryLine = showLiveLyric ? lyricText : track.title
+        let secondaryLine = showLiveLyric ? "\(track.title) · \(track.displayArtist)" : track.displayArtist
+
+        VStack(alignment: .leading, spacing: 2) {
+            Text(primaryLine)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .animation(.easeInOut(duration: 0.2), value: primaryLine)
+            HStack(spacing: 6) {
+                Text(secondaryLine)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                QualityBadge(text: activeQuality)
+            }
+        }
+    }
+}
+
 struct MiniPlayerBar: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var settings: AppSettings
@@ -334,30 +430,18 @@ struct MiniPlayerBar: View {
 
     var body: some View {
         if let track = player.currentTrack {
-            let lyricText = player.currentLyricLine?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let showLiveLyric = settings.miniPlayerLyricsEnabled && player.isPlaying && !lyricText.isEmpty
-            let primaryLine = showLiveLyric ? lyricText : track.title
-            let secondaryLine = showLiveLyric ? "\(track.title) · \(track.displayArtist)" : track.displayArtist
-
             VStack(spacing: 0) {
                 MiniPlayerProgressBar()
 
                 HStack(spacing: 12) {
                     ArtworkImage(urlString: track.cover, size: 42, cornerRadius: 8)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(primaryLine)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .animation(.easeInOut(duration: 0.2), value: primaryLine)
-                        HStack(spacing: 6) {
-                            Text(secondaryLine)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                            QualityBadge(text: player.activeQuality)
-                        }
-                    }
+                    MiniPlayerTitleView(
+                        track: track,
+                        isPlaying: player.isPlaying,
+                        activeQuality: player.activeQuality,
+                        miniPlayerLyricsEnabled: settings.miniPlayerLyricsEnabled
+                    )
 
                     Spacer()
 
@@ -495,11 +579,15 @@ func formatDuration(_ seconds: Double) -> String {
     return String(format: "%02d:%02d", m, s)
 }
 
-func formatByteSize(_ bytes: Int64) -> String {
+private let sharedByteCountFormatter: ByteCountFormatter = {
     let formatter = ByteCountFormatter()
     formatter.allowedUnits = [.useMB, .useKB]
     formatter.countStyle = .file
-    return formatter.string(fromByteCount: bytes)
+    return formatter
+}()
+
+func formatByteSize(_ bytes: Int64) -> String {
+    sharedByteCountFormatter.string(fromByteCount: bytes)
 }
 
 private struct MiniPlayerBottomInsetModifier: ViewModifier {

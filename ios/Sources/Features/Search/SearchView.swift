@@ -19,7 +19,6 @@ enum SearchSegment: String, CaseIterable, Identifiable {
 }
 
 struct SearchView: View {
-    @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
 
@@ -136,7 +135,7 @@ struct SearchView: View {
                         TrackRowView(
                             track: track,
                             index: idx,
-                            onTap: { player.play(track: track, in: trackResults) },
+                            onTap: { AudioPlayerManager.shared.play(track: track, in: trackResults) },
                             onAddToPlaylist: { sheetTrack = $0 }
                         )
                     }
@@ -227,7 +226,7 @@ struct SearchView: View {
                     Section(L10n.t("解析结果", "解析結果")) {
                         TrackRowView(
                             track: dto,
-                            onTap: { player.play(track: dto) },
+                            onTap: { AudioPlayerManager.shared.play(track: dto) },
                             onAddToPlaylist: { sheetTrack = $0 }
                         )
                         if let q = parsed.quality {

@@ -2,7 +2,6 @@ import SwiftUI
 
 struct PlaylistDetailView: View {
     let playlist: UserPlaylistDto
-    @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
 
@@ -44,7 +43,7 @@ struct PlaylistDetailView: View {
                 if !tracks.isEmpty {
                     Button {
                         if let first = tracks.first {
-                            player.play(track: first, in: tracks)
+                            AudioPlayerManager.shared.play(track: first, in: tracks)
                         }
                     } label: {
                         Label(L10n.t("播放全部", "すべて再生"), systemImage: "play.circle.fill")
@@ -67,7 +66,7 @@ struct PlaylistDetailView: View {
                     TrackRowView(
                         track: track,
                         index: idx,
-                        onTap: { player.play(track: track, in: tracks) },
+                        onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
                         onAddToPlaylist: { sheetTrack = $0 }
                     )
                 }

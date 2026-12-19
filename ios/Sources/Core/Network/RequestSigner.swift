@@ -5,8 +5,10 @@ import Security
 enum RequestSigner {
     static let defaultBaseURL = "https://dl.74520.xyz"
     static let defaultHost = "dl.74520.xyz"
-    static let appClient = "android"
-    static let appVersionCode = 46
+    static let appClient = "ios"
+    static var appVersionCode: Int {
+        Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0
+    }
 
     private static let encodedProofBytes: [UInt8] = [
         15, 16, 224, 193, 206, 174, 181, 144, 156, 109, 113, 121, 71, 58, 54, 5,

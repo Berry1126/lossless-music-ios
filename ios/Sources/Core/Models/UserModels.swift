@@ -239,6 +239,41 @@ struct AnnouncementDto: Codable {
     }
 }
 
+struct IosPolicyDto: Codable {
+    let minSupportedVersionCode: Int?
+    let forceUpdate: Bool?
+    let allowLegacyAndroidProto: Bool?
+    let updateUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case minSupportedVersionCode = "min_supported_version_code"
+        case forceUpdate = "force_update"
+        case allowLegacyAndroidProto = "allow_legacy_android_proto"
+        case updateUrl = "update_url"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        minSupportedVersionCode = c.decodeLossyIntIfPresent(forKey: .minSupportedVersionCode)
+        forceUpdate = c.decodeLossyBoolIfPresent(forKey: .forceUpdate)
+        allowLegacyAndroidProto = c.decodeLossyBoolIfPresent(forKey: .allowLegacyAndroidProto)
+        updateUrl = c.decodeLossyStringIfPresent(forKey: .updateUrl)
+    }
+}
+
+struct AppInfoData: Codable {
+    let iosPolicy: IosPolicyDto?
+
+    enum CodingKeys: String, CodingKey {
+        case iosPolicy = "ios_policy"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        iosPolicy = try? c.decodeIfPresent(IosPolicyDto.self, forKey: .iosPolicy)
+    }
+}
+
 struct PlatformSwitchDto: Codable, Identifiable {
     let platform: String
     let name: String?
@@ -735,6 +770,49 @@ struct PlaylistTracksAddData: Codable {
         case playlistId = "playlist_id"
         case added
         case trackCount = "track_count"
+    }
+}
+
+struct PlaylistToggleCollectRequest: Codable {
+    let title: String
+    let sourcePlatform: String
+    let sourcePlaylistId: String
+    let sourceUrl: String?
+    let cover: String?
+    let description: String?
+    let tracks: [TrackPayload]
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case sourcePlatform = "source_platform"
+        case sourcePlaylistId = "source_playlist_id"
+        case sourceUrl = "source_url"
+        case cover, description, tracks
+    }
+}
+
+struct PlaylistToggleCollectData: Codable {
+    let collected: Bool?
+    let playlistId: String?
+    let playlist: UserPlaylistDto?
+    let sourcePlatform: String?
+    let sourcePlaylistId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case collected
+        case playlistId = "playlist_id"
+        case playlist
+        case sourcePlatform = "source_platform"
+        case sourcePlaylistId = "source_playlist_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        collected = c.decodeLossyBoolIfPresent(forKey: .collected)
+        playlistId = c.decodeLossyStringIfPresent(forKey: .playlistId)
+        playlist = try? c.decodeIfPresent(UserPlaylistDto.self, forKey: .playlist)
+        sourcePlatform = c.decodeLossyStringIfPresent(forKey: .sourcePlatform)
+        sourcePlaylistId = c.decodeLossyStringIfPresent(forKey: .sourcePlaylistId)
     }
 }
 

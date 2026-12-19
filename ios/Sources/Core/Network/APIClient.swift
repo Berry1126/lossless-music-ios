@@ -2,6 +2,7 @@ import Foundation
 
 extension Notification.Name {
     static let dlAuthInvalidated = Notification.Name("com.dlmusic.lossless.authInvalidated")
+    static let dlForceUpdateRequired = Notification.Name("com.dlmusic.lossless.forceUpdateRequired")
 }
 
 enum APIError: LocalizedError {
@@ -33,9 +34,50 @@ enum APIError: LocalizedError {
 actor APIClient {
     static let shared = APIClient()
 
+    private struct CachedEntry {
+        let data: Data
+        let expiresAt: TimeInterval
+    }
+
     private let session: URLSession
     private var cachedTokens: [String: String] = [:]
+    private var inFlightTokenTask: Task<String, Error>?
+    private var responseCache: [String: CachedEntry] = [:]
+    private let maxResponseCacheEntries = 120
     private let baseURLKey = "dlmusic.baseURL"
+    private static let snapshotIOQueue = DispatchQueue(label: "com.dlmusic.lossless.apisnapshot.io", qos: .utility)
+
+    private static let snapshotDirectory: URL = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = caches.appendingPathComponent("APISnapshots", isDirectory: true)
+        var dirVar = dir
+        try? FileManager.default.createDirectory(at: dirVar, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dirVar.setResourceValues(values)
+        return dir
+    }()
+
+    nonisolated static func loadCachedDiscoverHomeSnapshot() -> DiscoverHomeData? {
+        let url = snapshotDirectory.appendingPathComponent("discover_home_default.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? decodeResponse(data: data, statusCode: 200)
+    }
+
+    nonisolated static func loadCachedHotArtistsSnapshot() -> [ArtistDto]? {
+        let url = snapshotDirectory.appendingPathComponent("hot_artists_default.json")
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let parsed: HotArtistsData? = try? decodeResponse(data: data, statusCode: 200)
+        return parsed?.items
+    }
+
+    private static func saveSnapshot(data: Data, fileName: String) {
+        let dest = snapshotDirectory.appendingPathComponent(fileName)
+        snapshotIOQueue.async {
+            try? data.write(to: dest, options: .atomic)
+        }
+    }
 
     private static let unsignedPaths: Set<String> = [
         "/api/token",
@@ -58,6 +100,13 @@ actor APIClient {
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = HTTPCookieStorage.shared
         config.httpShouldSetCookies = true
+        config.httpMaximumConnectionsPerHost = 12
+        config.requestCachePolicy = .useProtocolCachePolicy
+        config.urlCache = URLCache(
+            memoryCapacity: 32 * 1024 * 1024,
+            diskCapacity: 128 * 1024 * 1024,
+            directory: nil
+        )
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 120
         self.session = URLSession(configuration: config)
@@ -106,38 +155,58 @@ actor APIClient {
             }
         }
 
-        let urlString = currentBaseURL() + "/api/token"
-        guard let url = URL(string: urlString) else {
-            throw APIError.invalidURL(urlString)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue(RequestSigner.appClient, forHTTPHeaderField: "X-App-Client")
-        request.setValue("\(RequestSigner.appVersionCode)", forHTTPHeaderField: "X-App-Version-Code")
-
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-        CookieStore.shared.syncCookies(from: httpResponse, url: url)
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            throw APIError.httpStatus(httpResponse.statusCode, extractErrorMessage(from: data) ?? L10n.t("获取签名凭证失败", "署名トークンの取得に失敗しました"))
+        if let existingTask = inFlightTokenTask, !forceRefresh {
+            return try await existingTask.value
         }
 
-        if let tokenResp = try? JSONDecoder().decode(TokenResponse.self, from: data),
-           let token = tokenResp.token, !token.isEmpty {
+        let base = currentBaseURL()
+        let task = Task<String, Error> {
+            let urlString = base + "/api/token"
+            guard let url = URL(string: urlString) else {
+                throw APIError.invalidURL(urlString)
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue(RequestSigner.appClient, forHTTPHeaderField: "X-App-Client")
+            request.setValue("\(RequestSigner.appVersionCode)", forHTTPHeaderField: "X-App-Version-Code")
+
+            let (data, response) = try await session.data(for: request)
+            guard let httpResponse = response as? HTTPURLResponse else {
+                throw APIError.invalidResponse
+            }
+            CookieStore.shared.syncCookies(from: httpResponse, url: url)
+
+            if httpResponse.statusCode == 426 {
+                Self.postForceUpdateNotification(from: data)
+            }
+
+            guard (200...299).contains(httpResponse.statusCode) else {
+                throw APIError.httpStatus(httpResponse.statusCode, Self.extractErrorMessageStatic(from: data) ?? L10n.t("获取签名凭证失败", "署名トークンの取得に失敗しました"))
+            }
+
+            if let tokenResp = try? JSONDecoder().decode(TokenResponse.self, from: data),
+               let token = tokenResp.token, !token.isEmpty {
+                return token
+            }
+            if let env = try? JSONDecoder().decode(ApiEnvelope<TokenResponse>.self, from: data),
+               let token = env.token ?? env.data?.token, !token.isEmpty {
+                return token
+            }
+            throw APIError.server(L10n.t("未能从 /api/token 获取有效凭证", "/api/token から有効なトークンを取得できませんでした"))
+        }
+
+        inFlightTokenTask = task
+        do {
+            let token = try await task.value
+            inFlightTokenTask = nil
             cachedTokens[host] = token
             CookieStore.shared.saveClientToken(token, for: host)
             return token
+        } catch {
+            inFlightTokenTask = nil
+            throw error
         }
-        if let env = try? JSONDecoder().decode(ApiEnvelope<TokenResponse>.self, from: data),
-           let token = env.token ?? env.data?.token, !token.isEmpty {
-            cachedTokens[host] = token
-            CookieStore.shared.saveClientToken(token, for: host)
-            return token
-        }
-        throw APIError.server(L10n.t("未能从 /api/token 获取有效凭证", "/api/token から有効なトークンを取得できませんでした"))
     }
 
     func signedHeadersForURL(_ url: URL, method: String = "GET") async -> [String: String] {
@@ -245,20 +314,47 @@ actor APIClient {
     }
 
     private func handleAuthSideEffects(httpResponse: HTTPURLResponse, data: Data, path: String, host: String) {
+        if httpResponse.statusCode == 426 {
+            Self.postForceUpdateNotification(from: data)
+            return
+        }
         if let kicked = headerValue("X-Auth-Kicked", in: httpResponse), !kicked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             CookieStore.shared.clearCookies(for: host)
-            let msg = extractErrorMessage(from: data) ?? L10n.t("检测到账号在多地异地并发，已强制下线，请重新登录", "複数端末での同時ログインが検出されたためログアウトされました。再ログインしてください")
+            let msg = Self.extractErrorMessageStatic(from: data) ?? L10n.t("检测到账号在多地异地并发，已强制下线，请重新登录", "複数端末での同時ログインが検出されたためログアウトされました。再ログインしてください")
             NotificationCenter.default.post(name: .dlAuthInvalidated, object: nil, userInfo: ["message": msg, "kicked": true])
             return
         }
         if httpResponse.statusCode == 401 && !Self.authExcluded401Paths.contains(path) {
             CookieStore.shared.clearCookies(for: host)
-            let msg = extractErrorMessage(from: data) ?? L10n.t("登录状态已失效，请重新登录", "ログインセッションの有効期限が切れました。再ログインしてください")
+            let msg = Self.extractErrorMessageStatic(from: data) ?? L10n.t("登录状态已失效，请重新登录", "ログインセッションの有効期限が切れました。再ログインしてください")
             NotificationCenter.default.post(name: .dlAuthInvalidated, object: nil, userInfo: ["message": msg, "kicked": false])
         }
     }
 
-    private func extractErrorMessage(from data: Data) -> String? {
+    nonisolated private static func postForceUpdateNotification(from data: Data) {
+        var updateURL = ""
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let direct = obj["update_url"] as? String, !direct.isEmpty {
+                updateURL = direct
+            } else if let nestedData = obj["data"] as? [String: Any] {
+                if let nestedUrl = nestedData["update_url"] as? String, !nestedUrl.isEmpty {
+                    updateURL = nestedUrl
+                } else if let iosPolicy = nestedData["ios_policy"] as? [String: Any],
+                          let policyUrl = iosPolicy["update_url"] as? String, !policyUrl.isEmpty {
+                    updateURL = policyUrl
+                }
+            }
+        }
+        let msg = extractErrorMessageStatic(from: data)
+            ?? L10n.t("当前 iOS 版本过低，请更新至最新版本后继续使用。", "現在の iOS バージョンは古いため、最新バージョンへ更新してください。")
+        var info: [String: Any] = ["message": msg]
+        if !updateURL.isEmpty {
+            info["updateUrl"] = updateURL
+        }
+        NotificationCenter.default.post(name: .dlForceUpdateRequired, object: nil, userInfo: info)
+    }
+
+    nonisolated private static func extractErrorMessageStatic(from data: Data) -> String? {
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             for key in ["msg", "detail", "message", "error"] {
                 if let s = obj[key] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -269,6 +365,85 @@ actor APIClient {
         return nil
     }
 
+    private func extractErrorMessage(from data: Data) -> String? {
+        Self.extractErrorMessageStatic(from: data)
+    }
+
+    private func cachedData(for key: String) -> Data? {
+        let now = Date().timeIntervalSinceReferenceDate
+        guard let entry = responseCache[key] else { return nil }
+        if entry.expiresAt > now {
+            return entry.data
+        }
+        responseCache.removeValue(forKey: key)
+        return nil
+    }
+
+    private func storeCachedData(_ data: Data, for key: String, ttl: TimeInterval) {
+        let now = Date().timeIntervalSinceReferenceDate
+        if responseCache.count >= maxResponseCacheEntries {
+            responseCache = responseCache.filter { $0.value.expiresAt > now }
+            if responseCache.count >= maxResponseCacheEntries {
+                let oldestKeys = responseCache.sorted { $0.value.expiresAt < $1.value.expiresAt }.prefix(24).map { $0.key }
+                for k in oldestKeys {
+                    responseCache.removeValue(forKey: k)
+                }
+            }
+        }
+        responseCache[key] = CachedEntry(data: data, expiresAt: now + ttl)
+    }
+
+    func invalidateResolvedMusic(platform: String, songId: String, quality: String) {
+        let prefix = "resolve|\(platform.lowercased())|\(songId)|\(quality.lowercased())|"
+        responseCache = responseCache.filter { !$0.key.hasPrefix(prefix) }
+    }
+
+    nonisolated private static func decodeResponse<T: Decodable>(data: Data, statusCode: Int) throws -> T {
+        let decoder = JSONDecoder()
+
+        if let envelope = try? decoder.decode(ApiEnvelope<T>.self, from: data) {
+            let code = envelope.code ?? 0
+            let isSuccessCode = code == 0 || code == 200
+            if (200...299).contains(statusCode) && isSuccessCode {
+                if let payload = envelope.data {
+                    return payload
+                }
+            }
+            if let message = envelope.msg ?? envelope.detail, !message.isEmpty, !(isSuccessCode && (200...299).contains(statusCode)) {
+                if statusCode == 401 {
+                    throw APIError.unauthorized(message)
+                }
+                throw APIError.server(message)
+            }
+        }
+
+        guard (200...299).contains(statusCode) else {
+            let msg = extractErrorMessageStatic(from: data) ?? L10n.t("请求失败 (\(statusCode))", "リクエスト失敗 (\(statusCode))")
+            if statusCode == 401 {
+                throw APIError.unauthorized(msg)
+            }
+            throw APIError.httpStatus(statusCode, msg)
+        }
+
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            if let serverMsg = extractErrorMessageStatic(from: data) {
+                throw APIError.server(serverMsg)
+            }
+            throw APIError.decoding(error.localizedDescription)
+        }
+    }
+
+    private func decodeOffActorIfNeeded<T: Decodable>(data: Data, statusCode: Int) async throws -> T {
+        if data.count > 16384 {
+            return try await Task.detached(priority: .userInitiated) {
+                try Self.decodeResponse(data: data, statusCode: statusCode)
+            }.value
+        }
+        return try Self.decodeResponse(data: data, statusCode: statusCode)
+    }
+
     func request<T: Decodable>(
         method: String = "GET",
         path: String,
@@ -276,40 +451,31 @@ actor APIClient {
         body: Data? = nil
     ) async throws -> T {
         let (data, httpResponse) = try await rawRequest(method: method, path: path, queryItems: queryItems, bodyData: body)
-        let decoder = JSONDecoder()
+        return try await decodeOffActorIfNeeded(data: data, statusCode: httpResponse.statusCode)
+    }
 
-        if let envelope = try? decoder.decode(ApiEnvelope<T>.self, from: data) {
-            let code = envelope.code ?? 0
-            let isSuccessCode = code == 0 || code == 200
-            if (200...299).contains(httpResponse.statusCode) && isSuccessCode {
-                if let payload = envelope.data {
-                    return payload
-                }
-            }
-            if let message = envelope.msg ?? envelope.detail, !message.isEmpty, !(isSuccessCode && (200...299).contains(httpResponse.statusCode)) {
-                if httpResponse.statusCode == 401 {
-                    throw APIError.unauthorized(message)
-                }
-                throw APIError.server(message)
+    private func cachedRequest<T: Decodable>(
+        cacheKey: String,
+        ttl: TimeInterval,
+        method: String = "GET",
+        path: String,
+        queryItems: [URLQueryItem]? = nil,
+        body: Data? = nil,
+        forceRefresh: Bool = false,
+        snapshotFile: String? = nil
+    ) async throws -> T {
+        if !forceRefresh, let cached = cachedData(for: cacheKey) {
+            return try await decodeOffActorIfNeeded(data: cached, statusCode: 200)
+        }
+        let (data, httpResponse) = try await rawRequest(method: method, path: path, queryItems: queryItems, bodyData: body)
+        let decoded: T = try await decodeOffActorIfNeeded(data: data, statusCode: httpResponse.statusCode)
+        if (200...299).contains(httpResponse.statusCode) {
+            storeCachedData(data, for: cacheKey, ttl: ttl)
+            if let snapshotFile = snapshotFile {
+                Self.saveSnapshot(data: data, fileName: snapshotFile)
             }
         }
-
-        guard (200...299).contains(httpResponse.statusCode) else {
-            let msg = extractErrorMessage(from: data) ?? L10n.t("请求失败 (\(httpResponse.statusCode))", "リクエスト失敗 (\(httpResponse.statusCode))")
-            if httpResponse.statusCode == 401 {
-                throw APIError.unauthorized(msg)
-            }
-            throw APIError.httpStatus(httpResponse.statusCode, msg)
-        }
-
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            if let serverMsg = extractErrorMessage(from: data) {
-                throw APIError.server(serverMsg)
-            }
-            throw APIError.decoding(error.localizedDescription)
-        }
+        return decoded
     }
 
     func requestEncodable<B: Encodable, T: Decodable>(
@@ -368,6 +534,10 @@ actor APIClient {
         try await request(method: "GET", path: "/api/announcement")
     }
 
+    func appInfo() async throws -> AppInfoData {
+        try await request(method: "GET", path: "/api/app/info")
+    }
+
     // MARK: - Discover & Music Catalog
 
     func discoverHome(
@@ -382,13 +552,23 @@ actor APIClient {
         if let category = category, !category.isEmpty { items.append(URLQueryItem(name: "category", value: category)) }
         if refresh { items.append(URLQueryItem(name: "refresh", value: "true")) }
         if let seed = seed, !seed.isEmpty { items.append(URLQueryItem(name: "seed", value: seed)) }
-        return try await request(method: "GET", path: "/api/music/discover/home", queryItems: items)
+        let isDefault = (source?.isEmpty != false) && (category?.isEmpty != false) && (seed?.isEmpty != false)
+        let key = "discover|\(source ?? "")|\(category ?? "")|\(limit)|\(seed ?? "")"
+        return try await cachedRequest(
+            cacheKey: key,
+            ttl: 300,
+            path: "/api/music/discover/home",
+            queryItems: items,
+            forceRefresh: refresh,
+            snapshotFile: isDefault ? "discover_home_default.json" : nil
+        )
     }
 
     func chartDetail(chartKey: String, limit: Int = 100, offset: Int = 0) async throws -> ChartDetailData {
         let encoded = chartKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chartKey
-        return try await request(
-            method: "GET",
+        return try await cachedRequest(
+            cacheKey: "chart|\(chartKey)|\(limit)|\(offset)",
+            ttl: 180,
             path: "/api/music/discover/chart/\(encoded)",
             queryItems: [
                 URLQueryItem(name: "limit", value: "\(limit)"),
@@ -398,8 +578,9 @@ actor APIClient {
     }
 
     func discoverPlaylist(platform: String, playlistId: String, limit: Int = 100) async throws -> PlaylistExtractData {
-        try await request(
-            method: "GET",
+        try await cachedRequest(
+            cacheKey: "dpl|\(platform)|\(playlistId)|\(limit)",
+            ttl: 180,
             path: "/api/music/discover/playlist",
             queryItems: [
                 URLQueryItem(name: "platform", value: platform),
@@ -412,7 +593,11 @@ actor APIClient {
     func albumDetail(platform: String, albumId: String) async throws -> AlbumDetailData {
         let p = platform.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? platform
         let a = albumId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? albumId
-        return try await request(method: "GET", path: "/api/music/album/\(p)/\(a)")
+        return try await cachedRequest(
+            cacheKey: "album|\(platform)|\(albumId)",
+            ttl: 180,
+            path: "/api/music/album/\(p)/\(a)"
+        )
     }
 
     func hotArtists(area: String? = nil, platform: String? = nil, limit: Int = 30, offset: Int = 0) async throws -> HotArtistsData {
@@ -422,7 +607,14 @@ actor APIClient {
         ]
         if let area = area, !area.isEmpty { items.append(URLQueryItem(name: "area", value: area)) }
         if let platform = platform, !platform.isEmpty { items.append(URLQueryItem(name: "platform", value: platform)) }
-        return try await request(method: "GET", path: "/api/music/artists/hot", queryItems: items)
+        let isDefault = offset == 0 && (area?.isEmpty != false) && (platform?.isEmpty != false)
+        return try await cachedRequest(
+            cacheKey: "hot_artists|\(area ?? "")|\(platform ?? "")|\(limit)|\(offset)",
+            ttl: 300,
+            path: "/api/music/artists/hot",
+            queryItems: items,
+            snapshotFile: isDefault ? "hot_artists_default.json" : nil
+        )
     }
 
     func artistDetail(
@@ -441,7 +633,12 @@ actor APIClient {
         ]
         if let artistId = artistId, !artistId.isEmpty { items.append(URLQueryItem(name: "artist_id", value: artistId)) }
         if let name = name, !name.isEmpty { items.append(URLQueryItem(name: "name", value: name)) }
-        return try await request(method: "GET", path: "/api/music/artist/detail", queryItems: items)
+        return try await cachedRequest(
+            cacheKey: "artist|\(platform)|\(artistId ?? "")|\(name ?? "")|\(mode)|\(limit)|\(offset)",
+            ttl: 180,
+            path: "/api/music/artist/detail",
+            queryItems: items
+        )
     }
 
     func searchArtists(query: String, platform: String = "all", limit: Int = 30) async throws -> ArtistSearchData {
@@ -502,7 +699,19 @@ actor APIClient {
     }
 
     func resolveMusic(_ req: MusicResolveRequest) async throws -> ResolvedMusicData {
-        try await requestEncodable(method: "POST", path: "/api/music/resolve", body: req)
+        let q = (req.quality ?? "").lowercased()
+        let key = "resolve|\(req.platform.lowercased())|\(req.songId)|\(q)|\(req.mediaMid ?? "")"
+        if req.prefetch != true {
+            let bodyData = try JSONEncoder().encode(req)
+            return try await cachedRequest(
+                cacheKey: key,
+                ttl: 90,
+                method: "POST",
+                path: "/api/music/resolve",
+                body: bodyData
+            )
+        }
+        return try await requestEncodable(method: "POST", path: "/api/music/resolve", body: req)
     }
 
     func switchSource(title: String, artist: String, excludePlatform: String? = nil, limit: Int = 15) async throws -> SwitchSourceData {
@@ -520,7 +729,12 @@ actor APIClient {
         ]
         if let title = title { items.append(URLQueryItem(name: "title", value: title)) }
         if let artist = artist { items.append(URLQueryItem(name: "artist", value: artist)) }
-        return try await request(method: "GET", path: "/api/music/lyric", queryItems: items)
+        return try await cachedRequest(
+            cacheKey: "lyric|\(platform.lowercased())|\(songId)",
+            ttl: 600,
+            path: "/api/music/lyric",
+            queryItems: items
+        )
     }
 
     func fetchComments(platform: String, songId: String, page: Int = 1, limit: Int = 20) async throws -> TrackCommentsData {
@@ -648,6 +862,10 @@ actor APIClient {
 
     func importPlaylist(url: String, name: String? = nil, description: String? = nil) async throws -> PlaylistImportData {
         try await requestEncodable(method: "POST", path: "/api/user/playlists/import", body: PlaylistImportRequest(url: url, name: name, description: description))
+    }
+
+    func toggleCollectPlaylist(_ req: PlaylistToggleCollectRequest) async throws -> PlaylistToggleCollectData {
+        try await requestEncodable(method: "POST", path: "/api/user/playlists/toggle-collect", body: req)
     }
 
     func syncPlaylist(id: String, url: String? = nil) async throws -> PlaylistSyncData {

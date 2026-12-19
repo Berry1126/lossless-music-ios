@@ -230,6 +230,56 @@ final class AuthStore: ObservableObject {
         }
     }
 
+    func isPlaylistCollected(platform: String, playlistId: String) -> Bool {
+        let p = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pid = playlistId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !p.isEmpty, !pid.isEmpty else { return false }
+        return playlists.contains {
+            ($0.sourcePlatform?.lowercased() == p) && ($0.sourcePlaylistId == pid)
+        }
+    }
+
+    func toggleCollectPlaylist(
+        title: String,
+        platform: String,
+        playlistId: String,
+        cover: String?,
+        description: String? = nil,
+        tracks: [TrackDto]
+    ) async throws -> Bool {
+        let req = PlaylistToggleCollectRequest(
+            title: title,
+            sourcePlatform: platform,
+            sourcePlaylistId: playlistId,
+            sourceUrl: nil,
+            cover: cover,
+            description: description,
+            tracks: tracks.map { $0.toPayload() }
+        )
+        let res = try await APIClient.shared.toggleCollectPlaylist(req)
+        let pLower = (res.sourcePlatform ?? platform).lowercased()
+        let pid = res.sourcePlaylistId ?? playlistId
+
+        if res.collected == true {
+            if let pl = res.playlist {
+                playlists.removeAll { $0.id == pl.id }
+                playlists.insert(pl, at: 0)
+            } else {
+                await refreshPlaylists()
+            }
+        } else if res.collected == false {
+            playlists.removeAll {
+                if let rid = res.playlistId, !rid.isEmpty, $0.id == rid {
+                    return true
+                }
+                return ($0.sourcePlatform?.lowercased() == pLower) && ($0.sourcePlaylistId == pid)
+            }
+        } else {
+            await refreshPlaylists()
+        }
+        return res.collected ?? isPlaylistCollected(platform: platform, playlistId: playlistId)
+    }
+
     private func handleAuthInvalidated(message: String?) {
         UserDefaults.standard.removeObject(forKey: authSnapshotKey)
         user = nil

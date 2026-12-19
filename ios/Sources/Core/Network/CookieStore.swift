@@ -20,6 +20,7 @@ final class CookieStore {
     private let fallbackCookiesKey = "dl_music_fallback_cookies_v1"
     private let fallbackTokenPrefix = "dl_music_fallback_token_"
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.dlmusic.lossless.cookiestore.io", qos: .utility)
 
     private init() {
         hydrateSharedCookieStorage()
@@ -85,17 +86,18 @@ final class CookieStore {
                 isHTTPOnly: cookie.isHTTPOnly
             )
         }
-        if let data = try? JSONEncoder().encode(records) {
-            saveKeychainData(data, account: cookiesAccount, fallbackKey: fallbackCookiesKey)
+        ioQueue.async { [weak self] in
+            guard let self = self, let data = try? JSONEncoder().encode(records) else { return }
+            self.saveKeychainData(data, account: self.cookiesAccount, fallbackKey: self.fallbackCookiesKey)
         }
     }
 
     func syncCookies(from response: HTTPURLResponse, url: URL) {
-        if let fields = response.allHeaderFields as? [String: String] {
-            let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
-            for cookie in cookies {
-                HTTPCookieStorage.shared.setCookie(cookie)
-            }
+        guard let fields = response.allHeaderFields as? [String: String] else { return }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+        guard !cookies.isEmpty else { return }
+        for cookie in cookies {
+            HTTPCookieStorage.shared.setCookie(cookie)
         }
         persistCookiesFromSharedStorage()
     }

@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct MainTabView: View {
-    @EnvironmentObject private var player: AudioPlayerManager
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
     @State private var selectedTab = 0
@@ -35,10 +34,7 @@ struct MainTabView: View {
         }
         .id(settings.appLanguage)
         .safeAreaInset(edge: .bottom) {
-            if player.currentTrack != nil {
-                MiniPlayerBar(showFullPlayer: $showFullPlayer)
-                    .padding(.bottom, 58)
-            }
+            MiniPlayerInsetHost(showFullPlayer: $showFullPlayer)
         }
         .fullScreenCover(isPresented: $showFullPlayer) {
             NowPlayingView()
@@ -56,5 +52,45 @@ struct MainTabView: View {
         } message: {
             Text(auth.kickedBannerMessage ?? "")
         }
+        .modifier(ForceUpdateAlertHost())
+    }
+}
+
+private struct MiniPlayerInsetHost: View {
+    @ObservedObject private var player = AudioPlayerManager.shared
+    @Binding var showFullPlayer: Bool
+
+    var body: some View {
+        if player.currentTrack != nil {
+            MiniPlayerBar(showFullPlayer: $showFullPlayer)
+                .padding(.bottom, 58)
+        }
+    }
+}
+
+private struct ForceUpdateAlertHost: ViewModifier {
+    @ObservedObject private var updateService = AppUpdateService.shared
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                L10n.t("需要更新版本", "アップデートが必要です"),
+                isPresented: Binding(
+                    get: { updateService.forceUpdateRequired },
+                    set: { _ in }
+                )
+            ) {
+                Button(L10n.t("前往更新", "アップデートを開く")) {
+                    if let url = updateService.resolvedForceUpdateURL {
+                        openURL(url)
+                    }
+                }
+            } message: {
+                Text(
+                    updateService.forceUpdateMessage
+                        ?? L10n.t("当前 iOS 版本过低，请更新至最新版本后继续使用。", "現在の iOS バージョンは古いため、最新バージョンへ更新してください。")
+                )
+            }
     }
 }

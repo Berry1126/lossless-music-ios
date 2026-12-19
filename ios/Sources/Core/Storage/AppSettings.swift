@@ -64,7 +64,10 @@ final class AppSettings: ObservableObject {
     }
 
     @Published var appLanguage: AppLanguage {
-        didSet { UserDefaults.standard.set(appLanguage.rawValue, forKey: Keys.appLanguage) }
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: Keys.appLanguage)
+            L10n.setLanguage(appLanguage)
+        }
     }
 
     private init() {
@@ -98,7 +101,9 @@ final class AppSettings: ObservableObject {
             self.aggressivePrebufferEnabled = UserDefaults.standard.bool(forKey: Keys.aggressivePrebufferEnabled)
         }
         let savedLang = UserDefaults.standard.string(forKey: Keys.appLanguage) ?? AppLanguage.system.rawValue
-        self.appLanguage = AppLanguage(rawValue: savedLang) ?? .system
+        let initialLang = AppLanguage(rawValue: savedLang) ?? .system
+        self.appLanguage = initialLang
+        L10n.setLanguage(initialLang)
     }
 
     func resetBaseURL() {

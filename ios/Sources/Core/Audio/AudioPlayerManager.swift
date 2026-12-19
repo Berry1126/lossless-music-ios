@@ -60,8 +60,9 @@ final class AudioPlayerManager: ObservableObject {
     @Published private(set) var activeQuality: String = "sq"
     @Published private(set) var activeFormat: String?
     @Published private(set) var lyrics: [LyricLine] = []
-    @Published private(set) var currentLyricLine: LyricLine?
-    @Published private(set) var currentLyricIndex: Int?
+    let lyricStore = ActiveLyricStore.shared
+    var currentLyricLine: LyricLine? { lyricStore.currentLyricLine }
+    var currentLyricIndex: Int? { lyricStore.currentLyricIndex }
     @Published var errorMessage: String?
 
     var currentTrack: TrackDto? {
@@ -71,11 +72,19 @@ final class AudioPlayerManager: ObservableObject {
 
     private typealias StreamCandidate = (url: URL, headers: [String: String], ext: String)
 
-    private var player: AVPlayer?
+    private let avPlayer: AVPlayer = {
+        let p = AVPlayer()
+        p.automaticallyWaitsToMinimizeStalling = true
+        return p
+    }()
+    private var player: AVPlayer? {
+        avPlayer.currentItem != nil ? avPlayer : nil
+    }
     private var timeObserver: Any?
     private var itemStatusObserver: NSKeyValueObservation?
     private var timeControlObserver: NSKeyValueObservation?
     private var loadedRangesObserver: NSKeyValueObservation?
+    private var isAudioSessionActive: Bool = false
 
     private var playTask: Task<Void, Never>?
     private var nextTrackPrefetchTask: Task<Void, Never>?
@@ -94,7 +103,7 @@ final class AudioPlayerManager: ObservableObject {
     private var stallRecoveryAttempts: Int = 0
     private var lastProgressAdvanceTime: Double = 0
 
-    private var cachedArtwork: (url: String, image: UIImage)?
+    private var cachedArtwork: (url: String, artwork: MPMediaItemArtwork)?
     private var lastLyricIndex: Int?
 
     private init() {
@@ -104,12 +113,14 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func configureAudioSession() {
+        guard !isAudioSessionActive else { return }
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default)
             try session.setActive(true)
+            isAudioSessionActive = true
         } catch {
-            // Audio session activation may retry during playback
+            isAudioSessionActive = false
         }
     }
 
@@ -148,6 +159,7 @@ final class AudioPlayerManager: ObservableObject {
                   let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
             Task { @MainActor in
                 if type == .began {
+                    self?.isAudioSessionActive = false
                     self?.pause()
                 } else if type == .ended,
                           let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
@@ -319,6 +331,7 @@ final class AudioPlayerManager: ObservableObject {
             LocalStreamingProxy.shared.cancelSession(id: sid)
         }
         cleanupPlayer()
+        avPlayer.replaceCurrentItem(with: nil)
         seekGeneration += 1
         isSeeking = false
         stallRecoveryAttempts = 0
@@ -331,8 +344,7 @@ final class AudioPlayerManager: ObservableObject {
         isPlayingFromCache = false
         progress.reset()
         lyrics = []
-        currentLyricLine = nil
-        currentLyricIndex = nil
+        lyricStore.reset()
         lastLyricIndex = nil
         remainingCandidates = []
         activeStreamCandidate = nil
@@ -555,8 +567,7 @@ final class AudioPlayerManager: ObservableObject {
         let initialDur = rawDur > 10000 ? rawDur / 1000.0 : rawDur
         progress.reset(currentTime: resumeAt, bufferedTime: resumeAt, duration: initialDur)
         lyrics = []
-        currentLyricLine = nil
-        currentLyricIndex = nil
+        lyricStore.reset()
         lastLyricIndex = nil
         remainingCandidates = []
         activeStreamCandidate = nil
@@ -765,9 +776,8 @@ final class AudioPlayerManager: ObservableObject {
         item.preferredForwardBufferDuration = asset.url.isFileURL ? 0 : 30
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
-        let newPlayer = AVPlayer(playerItem: item)
-        newPlayer.automaticallyWaitsToMinimizeStalling = true
-        self.player = newPlayer
+        avPlayer.replaceCurrentItem(with: item)
+        let activePlayer = avPlayer
 
         if isPlayingFromCache && duration > 0 {
             progress.update(bufferedTime: duration, cacheDownloadProgress: 1.0)
@@ -775,7 +785,7 @@ final class AudioPlayerManager: ObservableObject {
 
         itemStatusObserver = item.observe(\.status, options: [.new, .initial]) { [weak self] observedItem, _ in
             Task { @MainActor in
-                guard let self = self, self.player?.currentItem === observedItem else { return }
+                guard let self = self, self.avPlayer.currentItem === observedItem else { return }
                 switch observedItem.status {
                 case .readyToPlay:
                     self.isLoading = false
@@ -808,6 +818,12 @@ final class AudioPlayerManager: ObservableObject {
                         await self.playCandidate(nextCandidate, for: track)
                         return
                     }
+                    let songId = track.effectiveSongId
+                    let plat = track.platform ?? "netease"
+                    let qual = self.activeQuality
+                    Task {
+                        await APIClient.shared.invalidateResolvedMusic(platform: plat, songId: songId, quality: qual)
+                    }
                     self.isLoading = false
                     self.isBuffering = false
                     self.isPlaying = false
@@ -821,9 +837,9 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        timeControlObserver = newPlayer.observe(\.timeControlStatus, options: [.new, .initial]) { [weak self] observedPlayer, _ in
+        timeControlObserver = activePlayer.observe(\.timeControlStatus, options: [.new, .initial]) { [weak self] observedPlayer, _ in
             Task { @MainActor in
-                guard let self = self, self.player === observedPlayer else { return }
+                guard let self = self, self.avPlayer === observedPlayer else { return }
                 let status = observedPlayer.timeControlStatus
                 let waiting = status == .waitingToPlayAtSpecifiedRate
                 if self.isBuffering != waiting {
@@ -841,15 +857,15 @@ final class AudioPlayerManager: ObservableObject {
 
         loadedRangesObserver = item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] observedItem, _ in
             Task { @MainActor in
-                guard let self = self, self.player?.currentItem === observedItem else { return }
+                guard let self = self, self.avPlayer.currentItem === observedItem else { return }
                 self.updateBufferedTime(for: observedItem, track: track)
             }
         }
 
         let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
-        timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
+        timeObserver = activePlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
             Task { @MainActor in
-                guard let self = self, let currentItem = self.player?.currentItem else { return }
+                guard let self = self, let currentItem = self.avPlayer.currentItem else { return }
                 let sec = cmTime.seconds
                 let dur = currentItem.duration.seconds
                 let resolvedDur: Double? = (dur.isFinite && dur > 0) ? dur : nil
@@ -868,7 +884,7 @@ final class AudioPlayerManager: ObservableObject {
             }
         }
 
-        newPlayer.play()
+        activePlayer.play()
         isPlaying = true
         updateNowPlayingInfo()
         await fetchArtworkForNowPlaying(coverURLString: track.cover)
@@ -1050,8 +1066,8 @@ final class AudioPlayerManager: ObservableObject {
     private func cleanupPlayer() {
         stallWatchdogTask?.cancel()
         stallWatchdogTask = nil
-        if let observer = timeObserver, let player = player {
-            player.removeTimeObserver(observer)
+        if let observer = timeObserver {
+            avPlayer.removeTimeObserver(observer)
         }
         timeObserver = nil
         itemStatusObserver?.invalidate()
@@ -1060,8 +1076,7 @@ final class AudioPlayerManager: ObservableObject {
         timeControlObserver = nil
         loadedRangesObserver?.invalidate()
         loadedRangesObserver = nil
-        player?.pause()
-        player = nil
+        avPlayer.pause()
     }
 
     private func fetchLyricsForTrack(_ track: TrackDto) async {
@@ -1093,10 +1108,8 @@ final class AudioPlayerManager: ObservableObject {
         let idx = LyricsParser.activeIndex(in: lyrics, at: time)
         if idx != lastLyricIndex || forceUpdateNowPlaying {
             lastLyricIndex = idx
-            if currentLyricIndex != idx {
-                currentLyricIndex = idx
-            }
-            currentLyricLine = idx.flatMap { i in i < lyrics.count ? lyrics[i] : nil }
+            let line = idx.flatMap { i in i < lyrics.count ? lyrics[i] : nil }
+            lyricStore.update(index: idx, line: line)
             updateNowPlayingInfo()
         }
     }
@@ -1140,28 +1153,23 @@ final class AudioPlayerManager: ObservableObject {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         }
         if let cover = track.cover, let cached = cachedArtwork, cached.url == cover {
-            let art = MPMediaItemArtwork(boundsSize: cached.image.size) { _ in cached.image }
-            info[MPMediaItemPropertyArtwork] = art
+            info[MPMediaItemPropertyArtwork] = cached.artwork
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     private func fetchArtworkForNowPlaying(coverURLString: String?) async {
-        guard let urlStr = coverURLString, let url = URL(string: urlStr) else { return }
+        guard let urlStr = coverURLString, !urlStr.isEmpty else { return }
         if cachedArtwork?.url == urlStr {
             updateNowPlayingInfo()
             return
         }
-        do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            if let image = UIImage(data: data) {
-                cachedArtwork = (urlStr, image)
-                if currentTrack?.cover == urlStr {
-                    updateNowPlayingInfo()
-                }
+        if let image = await ImageCache.shared.loadImage(urlString: urlStr, targetPointSize: 300, scale: 2.0) {
+            let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            cachedArtwork = (urlStr, art)
+            if currentTrack?.cover == urlStr {
+                updateNowPlayingInfo()
             }
-        } catch {
-            // Artwork optional
         }
     }
 }

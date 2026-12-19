@@ -25,9 +25,8 @@ struct NowPlayingView: View {
 
             if let track = player.currentTrack {
                 if showLyrics {
-                    NowPlayingLyricsView(
+                    NowPlayingLyricsContainer(
                         lyrics: player.lyrics,
-                        activeIndex: player.currentLyricIndex,
                         showTranslated: settings.showTranslatedLyrics,
                         onTapLine: { player.seek(to: $0) }
                     )
@@ -171,16 +170,8 @@ struct NowPlayingView: View {
                         withAnimation(.easeInOut(duration: 0.2)) { showLyrics = true }
                     }
 
-                let preview = player.currentLyricLine?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !preview.isEmpty {
-                    Text(preview)
-                        .font(.footnote.weight(.medium))
-                        .foregroundColor(.white.opacity(0.8))
-                        .lineLimit(1)
-                        .padding(.horizontal, 16)
-                        .onTapGesture {
-                            withAnimation(.easeInOut(duration: 0.2)) { showLyrics = true }
-                        }
+                NowPlayingLyricPreview {
+                    withAnimation(.easeInOut(duration: 0.2)) { showLyrics = true }
                 }
                 Spacer(minLength: 4)
             }
@@ -486,6 +477,39 @@ private struct NowPlayingProgressSection: View {
             .font(.caption2.monospacedDigit())
             .foregroundColor(.white.opacity(0.65))
         }
+    }
+}
+
+private struct NowPlayingLyricPreview: View {
+    let onTap: () -> Void
+    @ObservedObject private var lyricStore = ActiveLyricStore.shared
+
+    var body: some View {
+        let preview = lyricStore.currentLyricLine?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !preview.isEmpty {
+            Text(preview)
+                .font(.footnote.weight(.medium))
+                .foregroundColor(.white.opacity(0.8))
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .onTapGesture(perform: onTap)
+        }
+    }
+}
+
+private struct NowPlayingLyricsContainer: View {
+    let lyrics: [LyricLine]
+    let showTranslated: Bool
+    let onTapLine: (Double) -> Void
+    @ObservedObject private var lyricStore = ActiveLyricStore.shared
+
+    var body: some View {
+        NowPlayingLyricsView(
+            lyrics: lyrics,
+            activeIndex: lyricStore.currentLyricIndex,
+            showTranslated: showTranslated,
+            onTapLine: onTapLine
+        )
     }
 }
 

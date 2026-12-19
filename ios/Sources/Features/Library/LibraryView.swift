@@ -3,7 +3,6 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var downloads: DownloadManager
-    @EnvironmentObject private var player: AudioPlayerManager
 
     @State private var showCreateSheet = false
     @State private var showImportSheet = false
@@ -234,7 +233,6 @@ struct LibraryView: View {
 
 struct FavoritesListView: View {
     @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var player: AudioPlayerManager
     @State private var sheetTrack: TrackDto?
 
     var body: some View {
@@ -242,7 +240,7 @@ struct FavoritesListView: View {
             if !auth.favoriteTracks.isEmpty {
                 Button {
                     if let first = auth.favoriteTracks.first {
-                        player.play(track: first, in: auth.favoriteTracks)
+                        AudioPlayerManager.shared.play(track: first, in: auth.favoriteTracks)
                     }
                 } label: {
                     Label(L10n.t("播放全部 (\(auth.favoriteTracks.count) 首)", "すべて再生 (\(auth.favoriteTracks.count) 曲)"), systemImage: "play.circle.fill")
@@ -254,7 +252,7 @@ struct FavoritesListView: View {
                 TrackRowView(
                     track: track,
                     index: idx,
-                    onTap: { player.play(track: track, in: auth.favoriteTracks) },
+                    onTap: { AudioPlayerManager.shared.play(track: track, in: auth.favoriteTracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -277,7 +275,6 @@ struct FavoritesListView: View {
 }
 
 struct PlayHistoryView: View {
-    @EnvironmentObject private var player: AudioPlayerManager
     @State private var tracks: [TrackDto] = []
     @State private var isLoading = false
     @State private var sheetTrack: TrackDto?
@@ -288,7 +285,7 @@ struct PlayHistoryView: View {
                 TrackRowView(
                     track: track,
                     index: idx,
-                    onTap: { player.play(track: track, in: tracks) },
+                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }

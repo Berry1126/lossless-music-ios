@@ -264,12 +264,15 @@ final class LocalStreamingProxy: NSObject {
         }
 
         var rangeHeader: String?
+        var clientRequestsClose = false
         for line in lines.dropFirst() {
             if let colon = line.firstIndex(of: ":") {
                 let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                 if name == "range" {
-                    rangeHeader = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                    break
+                    rangeHeader = value
+                } else if name == "connection", value.lowercased().contains("close") {
+                    clientRequestsClose = true
                 }
             }
         }
@@ -296,7 +299,8 @@ final class LocalStreamingProxy: NSObject {
                 return
             }
 
-            self.serveProgressiveFromDisk(session: session, snap: snap, method: method, range: parsedRange, on: conn)
+            let keepAlive = !clientRequestsClose && snap.totalLength > 0
+            self.serveProgressiveFromDisk(session: session, snap: snap, method: method, range: parsedRange, keepAlive: keepAlive, on: conn)
         }
     }
 
@@ -394,8 +398,10 @@ final class LocalStreamingProxy: NSObject {
         snap: ProxySessionSnapshot,
         method: String,
         range: (start: Int64, end: Int64)?,
+        keepAlive: Bool,
         on conn: NWConnection
     ) {
+        let connectionHeader = keepAlive ? "keep-alive" : "close"
         var headerText: String
         let startOffset: Int64
         let endOffsetInclusive: Int64
@@ -409,7 +415,7 @@ final class LocalStreamingProxy: NSObject {
             headerText += "Accept-Ranges: bytes\r\n"
             headerText += "Content-Length: \(len)\r\n"
             headerText += "Content-Range: bytes \(startOffset)-\(endOffsetInclusive)/\(snap.totalLength)\r\n"
-            headerText += "Connection: close\r\n\r\n"
+            headerText += "Connection: \(connectionHeader)\r\n\r\n"
         } else if snap.totalLength > 0 {
             startOffset = 0
             endOffsetInclusive = snap.totalLength - 1
@@ -417,7 +423,7 @@ final class LocalStreamingProxy: NSObject {
             headerText += "Content-Type: \(snap.contentType)\r\n"
             headerText += "Accept-Ranges: bytes\r\n"
             headerText += "Content-Length: \(snap.totalLength)\r\n"
-            headerText += "Connection: close\r\n\r\n"
+            headerText += "Connection: \(connectionHeader)\r\n\r\n"
         } else {
             startOffset = range?.start ?? 0
             endOffsetInclusive = Int64.max - 1
@@ -428,13 +434,23 @@ final class LocalStreamingProxy: NSObject {
         }
 
         if method == "HEAD" {
-            conn.send(content: Data(headerText.utf8), isComplete: true, completion: .contentProcessed { _ in
-                conn.cancel()
-            })
+            if keepAlive {
+                conn.send(content: Data(headerText.utf8), completion: .contentProcessed { [weak self] error in
+                    guard let self = self, error == nil else {
+                        conn.cancel()
+                        return
+                    }
+                    self.receiveHTTPRequest(on: conn, buffer: Data())
+                })
+            } else {
+                conn.send(content: Data(headerText.utf8), isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
             return
         }
 
-        let readerState = ConnectionReaderState(cursor: startOffset, endOffsetInclusive: endOffsetInclusive)
+        let readerState = ConnectionReaderState(cursor: startOffset, endOffsetInclusive: endOffsetInclusive, keepAlive: keepAlive)
         conn.stateUpdateHandler = { state in
             switch state {
             case .cancelled, .failed:
@@ -481,16 +497,22 @@ final class LocalStreamingProxy: NSObject {
 
         if state.cursor >= targetLimit {
             state.close()
-            conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
-                conn.cancel()
-            })
+            if state.keepAlive && !Self.isConnectionClosed(conn) {
+                receiveHTTPRequest(on: conn, buffer: Data())
+            } else {
+                conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
             return
         }
 
         let availableEnd = snap.isCompleted ? targetLimit : min(targetLimit, snap.downloadedLength)
         if state.cursor < availableEnd {
-            let chunkLen = Int(min(131072, availableEnd - state.cursor))
-            if let data = state.readChunk(from: snap.activeFileURL, fallbackURL: session.finalCacheURL, offset: state.cursor, length: chunkLen), !data.isEmpty {
+            let chunkLen = Int(min(262144, availableEnd - state.cursor))
+            let memData = session.readFromHeadBuffer(offset: state.cursor, length: chunkLen)
+            let chunkData = memData ?? state.readChunk(from: snap.activeFileURL, fallbackURL: session.finalCacheURL, offset: state.cursor, length: chunkLen)
+            if let data = chunkData, !data.isEmpty {
                 state.cursor += Int64(data.count)
                 conn.send(content: data, completion: .contentProcessed { [weak self] error in
                     guard let self = self, error == nil else {
@@ -506,9 +528,13 @@ final class LocalStreamingProxy: NSObject {
 
         if snap.isCompleted {
             state.close()
-            conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
-                conn.cancel()
-            })
+            if state.keepAlive && !Self.isConnectionClosed(conn) {
+                receiveHTTPRequest(on: conn, buffer: Data())
+            } else {
+                conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
             return
         }
 
@@ -936,6 +962,8 @@ private final class ProxyStreamSession {
     private var activeFileURL: URL
     private var writeHandle: FileHandle?
     private var dataTask: URLSessionDataTask?
+    private static let headBufferLimit = 2 * 1024 * 1024
+    private var headBuffer = Data()
 
     private var totalLength: Int64 = -1
     private var downloadedLength: Int64 = 0
@@ -1047,6 +1075,17 @@ private final class ProxyStreamSession {
         pending.forEach { $0() }
     }
 
+    func readFromHeadBuffer(offset: Int64, length: Int) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard offset >= 0, offset < Int64(headBuffer.count), length > 0 else {
+            return nil
+        }
+        let start = Int(offset)
+        let end = min(headBuffer.count, start + length)
+        return headBuffer.subdata(in: start..<end)
+    }
+
     func appendData(_ data: Data) {
         var progressPair: (Int64, Int64)?
         var taskToCancel: URLSessionDataTask?
@@ -1076,6 +1115,14 @@ private final class ProxyStreamSession {
             writeFailed = true
         }
         if !writeFailed {
+            if headBuffer.count < Self.headBufferLimit {
+                let remaining = Self.headBufferLimit - headBuffer.count
+                if data.count <= remaining {
+                    headBuffer.append(data)
+                } else {
+                    headBuffer.append(data.prefix(remaining))
+                }
+            }
             downloadedLength += Int64(data.count)
             let now = Date().timeIntervalSinceReferenceDate
             if now - lastProgressReport >= 0.25 {
@@ -1194,6 +1241,7 @@ private final class ProxyStreamSession {
             return
         }
         isCancelled = true
+        headBuffer.removeAll(keepingCapacity: false)
         let task = dataTask
         dataTask = nil
         try? writeHandle?.close()
@@ -1225,12 +1273,14 @@ private final class ProxyStreamSession {
 private final class ConnectionReaderState {
     var cursor: Int64
     let endOffsetInclusive: Int64
+    let keepAlive: Bool
     private var handle: FileHandle?
     private var openPath: String?
 
-    init(cursor: Int64, endOffsetInclusive: Int64) {
+    init(cursor: Int64, endOffsetInclusive: Int64, keepAlive: Bool = false) {
         self.cursor = cursor
         self.endOffsetInclusive = endOffsetInclusive
+        self.keepAlive = keepAlive
     }
 
     func readChunk(from url: URL, fallbackURL: URL?, offset: Int64, length: Int) -> Data? {

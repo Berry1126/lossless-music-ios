@@ -56,3 +56,31 @@ final class PlaybackProgressStore: ObservableObject {
         if cacheDownloadProgress != 0 { cacheDownloadProgress = 0 }
     }
 }
+
+@MainActor
+final class ActiveLyricStore: ObservableObject {
+    static let shared = ActiveLyricStore()
+
+    @Published private(set) var currentLyricIndex: Int?
+    @Published private(set) var currentLyricLine: LyricLine?
+
+    private init() {}
+
+    func update(index: Int?, line: LyricLine?) {
+        if currentLyricIndex != index {
+            currentLyricIndex = index
+        }
+        if currentLyricLine != line {
+            currentLyricLine = line
+        }
+    }
+
+    func reset() {
+        if currentLyricIndex != nil {
+            currentLyricIndex = nil
+        }
+        if currentLyricLine != nil {
+            currentLyricLine = nil
+        }
+    }
+}
