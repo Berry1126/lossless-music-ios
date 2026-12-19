@@ -74,6 +74,7 @@ final class AppUpdateService: ObservableObject {
 
     private static let releasesEndpoint = URL(string: "https://api.github.com/repos/Berry1126/lossless-music-ios/releases?per_page=10")!
     private static let defaultUpdateURL = "https://github.com/Berry1126/lossless-music-ios/releases"
+    private static let seenPopupAnnouncementKey = "dlmusic.seen_ios_announcement_sig_v1"
 
     @Published private(set) var releases: [GitHubReleaseDto] = []
     @Published private(set) var latestRelease: GitHubReleaseDto?
@@ -83,9 +84,54 @@ final class AppUpdateService: ObservableObject {
     @Published private(set) var lastCheckedAt: Date?
 
     @Published private(set) var iosPolicy: IosPolicyDto?
+    @Published private(set) var remoteConfig: IosRemoteConfigDto?
+    @Published private(set) var iosAnnouncement: IosAnnouncementDto?
+    @Published private(set) var pendingPopupAnnouncement: IosAnnouncementDto?
+    @Published private(set) var maintenanceEnabled: Bool = false
+    @Published private(set) var maintenanceMessage: String?
     @Published private(set) var forceUpdateRequired: Bool = false
     @Published private(set) var forceUpdateMessage: String?
     @Published private(set) var forceUpdateURL: String?
+
+    var testFlightURL: URL? {
+        guard let raw = remoteConfig?.testflightUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return URL(string: raw)
+    }
+
+    var preferredDownloadURL: URL? {
+        if let tf = testFlightURL {
+            return tf
+        }
+        if let raw = remoteConfig?.ipaDownloadUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           let url = URL(string: raw) {
+            return url
+        }
+        if let dl = latestRelease?.ipaDownloadURL {
+            return dl
+        }
+        return resolvedForceUpdateURL
+    }
+
+    func featureFlagBool(_ key: String, default defaultValue: Bool = false) -> Bool {
+        guard let flag = remoteConfig?.featureFlags.first(where: { $0.key == key }),
+              let val = flag.boolValue else {
+            return defaultValue
+        }
+        return val
+    }
+
+    func featureFlagString(_ key: String) -> String? {
+        remoteConfig?.featureFlags.first(where: { $0.key == key })?.stringValue
+    }
+
+    func markPopupAnnouncementSeen() {
+        if let sig = pendingPopupAnnouncement?.signature ?? iosAnnouncement?.signature, !sig.isEmpty {
+            UserDefaults.standard.set(sig, forKey: Self.seenPopupAnnouncementKey)
+        }
+        pendingPopupAnnouncement = nil
+    }
 
     var resolvedForceUpdateURL: URL? {
         if let raw = forceUpdateURL?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -129,6 +175,33 @@ final class AppUpdateService: ObservableObject {
             forceUpdateURL = updateURL
         } else if forceUpdateURL == nil {
             forceUpdateURL = Self.defaultUpdateURL
+        }
+    }
+
+    private func applyIosConfig(_ config: IosConfigData) {
+        if let policy = config.iosPolicy {
+            applyIosPolicy(policy)
+        }
+        if let rc = config.remoteConfig {
+            remoteConfig = rc
+            maintenanceEnabled = rc.maintenanceEnabled == true
+            let msg = rc.maintenanceMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            maintenanceMessage = msg.isEmpty ? nil : msg
+        }
+        if let ann = config.announcement {
+            iosAnnouncement = ann
+            let content = ann.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let effectiveMode = {
+                let m = ann.displayMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+                if !m.isEmpty { return m }
+                return (config.remoteConfig?.announcementMode ?? "popup").lowercased()
+            }()
+            if ann.enabled == true && !content.isEmpty && effectiveMode == "popup" {
+                let seenSig = UserDefaults.standard.string(forKey: Self.seenPopupAnnouncementKey)
+                if seenSig != ann.signature {
+                    pendingPopupAnnouncement = ann
+                }
+            }
         }
     }
 
@@ -201,8 +274,12 @@ final class AppUpdateService: ObservableObject {
         let endpoint = Self.releasesEndpoint
         let currentVer = Self.currentVersion
 
-        async let policyTask: IosPolicyDto? = {
-            (try? await APIClient.shared.appInfo())?.iosPolicy
+        async let configTask: (config: IosConfigData?, fallbackPolicy: IosPolicyDto?) = {
+            if let cfg = try? await APIClient.shared.iosConfig() {
+                return (cfg, nil)
+            }
+            let policy = (try? await APIClient.shared.appInfo())?.iosPolicy
+            return (nil, policy)
         }()
         async let releasesTask: Result<[GitHubReleaseDto], Error> = {
             do {
@@ -222,8 +299,10 @@ final class AppUpdateService: ObservableObject {
             }
         }()
 
-        let (fetchedPolicy, releasesResult) = await (policyTask, releasesTask)
-        if let fetchedPolicy = fetchedPolicy {
+        let (configResult, releasesResult) = await (configTask, releasesTask)
+        if let cfg = configResult.config {
+            applyIosConfig(cfg)
+        } else if let fetchedPolicy = configResult.fallbackPolicy {
             applyIosPolicy(fetchedPolicy)
         }
 

@@ -23,7 +23,7 @@ struct SearchView: View {
     @EnvironmentObject private var settings: AppSettings
 
     @State private var query = ""
-    @State private var selectedPlatform: MusicPlatform = .all
+    @State private var selectedPlatform: MusicPlatform = AppSettings.shared.defaultSearchPlatform
     @State private var segment: SearchSegment = .songs
 
     @State private var trackResults: [TrackDto] = []
@@ -104,6 +104,9 @@ struct SearchView: View {
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Task { await performSearch() }
                 }
+            }
+            .onChange(of: settings.defaultSearchPlatform) { newPlatform in
+                selectedPlatform = newPlatform
             }
             .sheet(item: $sheetTrack) { t in
                 AddToPlaylistSheet(track: t)

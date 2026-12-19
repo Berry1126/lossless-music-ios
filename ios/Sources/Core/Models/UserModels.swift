@@ -224,6 +224,14 @@ struct AnnouncementDto: Codable {
     let version: String?
     let updatedAt: String?
 
+    init(enabled: Bool?, title: String?, content: String?, version: String?, updatedAt: String?) {
+        self.enabled = enabled
+        self.title = title
+        self.content = content
+        self.version = version
+        self.updatedAt = updatedAt
+    }
+
     enum CodingKeys: String, CodingKey {
         case enabled, title, content, version
         case updatedAt = "updated_at"
@@ -258,6 +266,167 @@ struct IosPolicyDto: Codable {
         forceUpdate = c.decodeLossyBoolIfPresent(forKey: .forceUpdate)
         allowLegacyAndroidProto = c.decodeLossyBoolIfPresent(forKey: .allowLegacyAndroidProto)
         updateUrl = c.decodeLossyStringIfPresent(forKey: .updateUrl)
+    }
+}
+
+struct IosFeatureFlagDto: Codable {
+    let key: String
+    let type: String?
+    let boolValue: Bool?
+    let numberValue: Double?
+    let stringValue: String?
+    let note: String?
+
+    enum CodingKeys: String, CodingKey {
+        case key, type, value, note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = c.decodeLossyStringIfPresent(forKey: .key) ?? ""
+        type = c.decodeLossyStringIfPresent(forKey: .type)
+        note = c.decodeLossyStringIfPresent(forKey: .note)
+
+        if let b = try? c.decodeIfPresent(Bool.self, forKey: .value) {
+            boolValue = b
+            numberValue = b ? 1 : 0
+            stringValue = b ? "true" : "false"
+        } else if let d = try? c.decodeIfPresent(Double.self, forKey: .value) {
+            numberValue = d
+            boolValue = d != 0
+            stringValue = String(d)
+        } else if let i = try? c.decodeIfPresent(Int.self, forKey: .value) {
+            numberValue = Double(i)
+            boolValue = i != 0
+            stringValue = String(i)
+        } else if let s = try? c.decodeIfPresent(String.self, forKey: .value) {
+            stringValue = s
+            let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            boolValue = (lower == "true" || lower == "1" || lower == "yes") ? true : ((lower == "false" || lower == "0" || lower == "no") ? false : nil)
+            numberValue = Double(s)
+        } else {
+            boolValue = nil
+            numberValue = nil
+            stringValue = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(key, forKey: .key)
+        try c.encodeIfPresent(type, forKey: .type)
+        try c.encodeIfPresent(note, forKey: .note)
+        if type == "bool", let b = boolValue {
+            try c.encode(b, forKey: .value)
+        } else if type == "number", let d = numberValue {
+            try c.encode(d, forKey: .value)
+        } else if let s = stringValue {
+            try c.encode(s, forKey: .value)
+        }
+    }
+}
+
+struct IosRemoteConfigDto: Codable {
+    let maintenanceEnabled: Bool?
+    let maintenanceMessage: String?
+    let minIosOsVersion: String?
+    let testflightUrl: String?
+    let ipaDownloadUrl: String?
+    let defaultPlatform: String?
+    let announcementMode: String?
+    let featureFlags: [IosFeatureFlagDto]
+    let updatedAt: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case maintenanceEnabled = "maintenance_enabled"
+        case maintenanceMessage = "maintenance_message"
+        case minIosOsVersion = "min_ios_os_version"
+        case testflightUrl = "testflight_url"
+        case ipaDownloadUrl = "ipa_download_url"
+        case defaultPlatform = "default_platform"
+        case announcementMode = "announcement_mode"
+        case featureFlags = "feature_flags"
+        case updatedAt = "updated_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        maintenanceEnabled = c.decodeLossyBoolIfPresent(forKey: .maintenanceEnabled)
+        maintenanceMessage = c.decodeLossyStringIfPresent(forKey: .maintenanceMessage)
+        minIosOsVersion = c.decodeLossyStringIfPresent(forKey: .minIosOsVersion)
+        testflightUrl = c.decodeLossyStringIfPresent(forKey: .testflightUrl)
+        ipaDownloadUrl = c.decodeLossyStringIfPresent(forKey: .ipaDownloadUrl)
+        defaultPlatform = c.decodeLossyStringIfPresent(forKey: .defaultPlatform)
+        announcementMode = c.decodeLossyStringIfPresent(forKey: .announcementMode)
+        featureFlags = (try? c.decodeIfPresent([IosFeatureFlagDto].self, forKey: .featureFlags)) ?? []
+        updatedAt = try? c.decodeIfPresent(Int64.self, forKey: .updatedAt)
+    }
+}
+
+struct IosAnnouncementDto: Codable, Equatable {
+    let enabled: Bool?
+    let title: String?
+    let content: String?
+    let version: String?
+    let displayMode: String?
+    let updatedAt: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case enabled, title, content, version
+        case displayMode = "display_mode"
+        case updatedAt = "updated_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = c.decodeLossyBoolIfPresent(forKey: .enabled)
+        title = c.decodeLossyStringIfPresent(forKey: .title)
+        content = c.decodeLossyStringIfPresent(forKey: .content)
+        version = c.decodeLossyStringIfPresent(forKey: .version)
+        displayMode = c.decodeLossyStringIfPresent(forKey: .displayMode)
+        updatedAt = try? c.decodeIfPresent(Int64.self, forKey: .updatedAt)
+    }
+
+    var signature: String {
+        let v = version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let t = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let u = updatedAt ?? 0
+        return "\(v)|\(u)|\(t)"
+    }
+
+    func toAnnouncementDto() -> AnnouncementDto {
+        var formattedDate: String? = nil
+        if let ts = updatedAt, ts > 0 {
+            let df = DateFormatter()
+            df.dateFormat = "yyyy-MM-dd HH:mm"
+            formattedDate = df.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+        }
+        return AnnouncementDto(
+            enabled: enabled,
+            title: title,
+            content: content,
+            version: version,
+            updatedAt: formattedDate
+        )
+    }
+}
+
+struct IosConfigData: Codable {
+    let iosPolicy: IosPolicyDto?
+    let remoteConfig: IosRemoteConfigDto?
+    let announcement: IosAnnouncementDto?
+
+    enum CodingKeys: String, CodingKey {
+        case iosPolicy = "ios_policy"
+        case remoteConfig = "remote_config"
+        case announcement
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        iosPolicy = try? c.decodeIfPresent(IosPolicyDto.self, forKey: .iosPolicy)
+        remoteConfig = try? c.decodeIfPresent(IosRemoteConfigDto.self, forKey: .remoteConfig)
+        announcement = try? c.decodeIfPresent(IosAnnouncementDto.self, forKey: .announcement)
     }
 }
 

@@ -43,11 +43,16 @@
 		<string>mqq</string>
 		<string>mqqapi</string>
 		<string>wtloginmqq</string>
+		<string>wtloginmqq2</string>
+		<string>wtloginmqq3</string>
 		<string>mqqopensdkapiV2</string>
 		<string>qqmusic</string>
 		<string>weixin</string>
+		<string>weixinULAPI</string>
+		<string>weixinURLParamsAPI</string>
 		<string>wechat</string>
 		<string>orpheus</string>
+		<string>orpheuswidget</string>
 		<string>kugou</string>
 		<string>kugouurl</string>
 	</array>
@@ -60,6 +65,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于将授权二维码保存到相册，便于在网易云音乐或微信扫一扫中从相册识别并确认登录</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

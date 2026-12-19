@@ -71,6 +71,7 @@ private struct MiniPlayerInsetHost: View {
 private struct ForceUpdateAlertHost: ViewModifier {
     @ObservedObject private var updateService = AppUpdateService.shared
     @Environment(\.openURL) private var openURL
+    @State private var dismissedMaintenance = false
 
     func body(content: Content) -> some View {
         content
@@ -91,6 +92,42 @@ private struct ForceUpdateAlertHost: ViewModifier {
                     updateService.forceUpdateMessage
                         ?? L10n.t("当前 iOS 版本过低，请更新至最新版本后继续使用。", "現在の iOS バージョンは古いため、最新バージョンへ更新してください。")
                 )
+            }
+            .alert(
+                L10n.t("服务维护公告", "メンテナンスのお知らせ"),
+                isPresented: Binding(
+                    get: {
+                        !updateService.forceUpdateRequired &&
+                        updateService.maintenanceEnabled &&
+                        !dismissedMaintenance
+                    },
+                    set: { if !$0 { dismissedMaintenance = true } }
+                )
+            ) {
+                Button(L10n.t("知道了", "閉じる"), role: .cancel) {
+                    dismissedMaintenance = true
+                }
+            } message: {
+                Text(
+                    updateService.maintenanceMessage
+                        ?? L10n.t("服务端正在维护中，部分功能可能暂时不可用。", "現在サーバーメンテナンス中のため、一部機能が利用できない場合があります。")
+                )
+            }
+            .sheet(
+                isPresented: Binding(
+                    get: { !updateService.forceUpdateRequired && updateService.pendingPopupAnnouncement != nil },
+                    set: { isShown in
+                        if !isShown {
+                            updateService.markPopupAnnouncementSeen()
+                        }
+                    }
+                )
+            ) {
+                if let ann = updateService.pendingPopupAnnouncement {
+                    AnnouncementDetailSheet(announcement: ann.toAnnouncementDto())
+                        .presentationDetents([.medium, .large])
+                        .presentationDragIndicator(.visible)
+                }
             }
     }
 }

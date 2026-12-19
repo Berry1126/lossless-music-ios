@@ -164,7 +164,7 @@ final class AudioStreamCache: ObservableObject {
     }()
 
     private let cacheDir: URL
-    private let maxCacheBytes: Int64 = 400 * 1024 * 1024
+    private var maxCacheBytes: Int64 = 1 * 1024 * 1024 * 1024
     private let downloader = StreamDownloadDelegate()
     private let ioQueue = DispatchQueue(label: "com.dlmusic.lossless.streamcache.io", qos: .utility)
     private let cacheIndex = StreamCacheIndex()
@@ -172,7 +172,26 @@ final class AudioStreamCache: ObservableObject {
 
     private init() {
         self.cacheDir = Self.cacheDirectory
+        if UserDefaults.standard.object(forKey: "dlmusic.streamCacheLimitGB") != nil {
+            let stored = UserDefaults.standard.integer(forKey: "dlmusic.streamCacheLimitGB")
+            self.maxCacheBytes = stored <= 0 ? 0 : Int64(min(10, stored)) * 1024 * 1024 * 1024
+        }
         refreshCacheSize()
+    }
+
+    func updateMaxCacheLimit(gb: Int) {
+        let newLimit: Int64 = gb <= 0 ? 0 : Int64(min(10, max(1, gb))) * 1024 * 1024 * 1024
+        maxCacheBytes = newLimit
+        guard newLimit > 0 else { return }
+        let dir = cacheDir
+        ioQueue.async { [weak self] in
+            guard let self = self else { return }
+            let result = Self.scanAndPrune(cacheDir: dir, maxCacheBytes: newLimit, preserving: "")
+            self.cacheIndex.replaceAll(result.index)
+            Task { @MainActor [weak self] in
+                self?.totalCacheBytes = result.totalBytes
+            }
+        }
     }
 
     nonisolated private static func hashPrefix(trackKey: String, quality: String) -> String {
@@ -422,7 +441,7 @@ final class AudioStreamCache: ObservableObject {
             entries.append(Entry(url: url, size: size, mtime: mtime, prefix: url.deletingPathExtension().lastPathComponent))
         }
 
-        if total > maxCacheBytes {
+        if maxCacheBytes > 0 && total > maxCacheBytes {
             let sorted = entries.sorted { $0.mtime < $1.mtime }
             var removedURLs = Set<URL>()
             for entry in sorted {

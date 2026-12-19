@@ -639,13 +639,107 @@ func formatDuration(_ seconds: Double) -> String {
 
 private let sharedByteCountFormatter: ByteCountFormatter = {
     let formatter = ByteCountFormatter()
-    formatter.allowedUnits = [.useMB, .useKB]
+    formatter.allowedUnits = [.useGB, .useMB, .useKB]
     formatter.countStyle = .file
     return formatter
 }()
 
 func formatByteSize(_ bytes: Int64) -> String {
     sharedByteCountFormatter.string(fromByteCount: bytes)
+}
+
+struct MarkdownBodyView: View {
+    let text: String
+
+    private enum Block: Identifiable {
+        case heading(id: Int, level: Int, text: String)
+        case bullet(id: Int, text: String)
+        case paragraph(id: Int, text: String)
+        case divider(id: Int)
+
+        var id: Int {
+            switch self {
+            case .heading(let id, _, _),
+                 .bullet(let id, _),
+                 .paragraph(let id, _),
+                 .divider(let id):
+                return id
+            }
+        }
+    }
+
+    private var blocks: [Block] {
+        var result: [Block] = []
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        for (idx, rawLine) in lines.enumerated() {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                continue
+            }
+            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+                result.append(.divider(id: idx))
+            } else if trimmed.hasPrefix("### ") {
+                result.append(.heading(id: idx, level: 3, text: String(trimmed.dropFirst(4))))
+            } else if trimmed.hasPrefix("## ") {
+                result.append(.heading(id: idx, level: 2, text: String(trimmed.dropFirst(3))))
+            } else if trimmed.hasPrefix("# ") {
+                result.append(.heading(id: idx, level: 1, text: String(trimmed.dropFirst(2))))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                result.append(.bullet(id: idx, text: String(trimmed.dropFirst(2))))
+            } else {
+                result.append(.paragraph(id: idx, text: trimmed))
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(blocks) { block in
+                switch block {
+                case .divider:
+                    Divider().padding(.vertical, 3)
+                case .heading(_, let level, let content):
+                    inlineMarkdownText(content)
+                        .font(level == 1 ? .title3.bold() : (level == 2 ? .headline : .subheadline.weight(.semibold)))
+                        .foregroundColor(.primary)
+                        .padding(.top, level == 3 ? 2 : 4)
+                        .fixedSize(horizontal: false, vertical: true)
+                case .bullet(_, let content):
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("•")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        inlineMarkdownText(content)
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                case .paragraph(_, let content):
+                    inlineMarkdownText(content)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func inlineMarkdownText(_ raw: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
+    }
 }
 
 private struct MiniPlayerBottomInsetModifier: ViewModifier {

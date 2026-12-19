@@ -83,7 +83,9 @@ actor APIClient {
         "/api/token",
         "/api/health",
         "/api/edge/cf-ips",
-        "/api/app/info"
+        "/api/app/info",
+        "/api/ios/config",
+        "/api/ios/announcement"
     ]
 
     private static let authExcluded401Paths: Set<String> = [
@@ -538,6 +540,10 @@ actor APIClient {
         try await request(method: "GET", path: "/api/app/info")
     }
 
+    func iosConfig() async throws -> IosConfigData {
+        try await request(method: "GET", path: "/api/ios/config")
+    }
+
     // MARK: - Discover & Music Catalog
 
     func discoverHome(
@@ -547,20 +553,28 @@ actor APIClient {
         refresh: Bool = false,
         seed: String? = nil
     ) async throws -> DiscoverHomeData {
-        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: "\(limit)")]
-        if let source = source, !source.isEmpty { items.append(URLQueryItem(name: "source", value: source)) }
-        if let category = category, !category.isEmpty { items.append(URLQueryItem(name: "category", value: category)) }
-        if refresh { items.append(URLQueryItem(name: "refresh", value: "true")) }
-        if let seed = seed, !seed.isEmpty { items.append(URLQueryItem(name: "seed", value: seed)) }
-        let isDefault = (source?.isEmpty != false) && (category?.isEmpty != false) && (seed?.isEmpty != false)
-        let key = "discover|\(source ?? "")|\(category ?? "")|\(limit)|\(seed ?? "")"
+        let resolvedSource = (source?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? source! : "all"
+        let resolvedCategory = (category?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? category! : "全部"
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "source", value: resolvedSource),
+            URLQueryItem(name: "category", value: resolvedCategory),
+            URLQueryItem(name: "limit", value: "\(limit)")
+        ]
+        if refresh {
+            items.append(URLQueryItem(name: "refresh", value: "1"))
+        }
+        if let seed = seed, !seed.isEmpty {
+            items.append(URLQueryItem(name: "seed", value: seed))
+        }
+        let isDefault = (resolvedSource == "all") && (resolvedCategory == "全部") && (seed?.isEmpty != false)
+        let key = "discover|\(resolvedSource)|\(resolvedCategory)|\(limit)|\(seed ?? "")"
         return try await cachedRequest(
             cacheKey: key,
             ttl: 300,
             path: "/api/music/discover/home",
             queryItems: items,
             forceRefresh: refresh,
-            snapshotFile: isDefault ? "discover_home_default.json" : nil
+            snapshotFile: (isDefault && !refresh) ? "discover_home_default.json" : nil
         )
     }
 

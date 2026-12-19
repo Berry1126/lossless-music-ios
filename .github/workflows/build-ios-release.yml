@@ -67,3 +67,50 @@ jobs:
         run: |
           IPA_NAME="LosslessMusic-${TAG}-unsigned.ipa"
           gh release upload "$TAG" "$IPA_NAME" "${IPA_NAME}.sha256" --clobber
+
+      - name: Sync IPA URL to iOS Admin
+        continue-on-error: true
+        env:
+          IOS_ADMIN_KEY: ${{ secrets.IOS_ADMIN_KEY }}
+          TAG: ${{ github.event.release.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$IOS_ADMIN_KEY" ]; then
+            echo "IOS_ADMIN_KEY not configured, skipping sync."
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.request
+          key = os.environ["IOS_ADMIN_KEY"].strip()
+          tag = os.environ["TAG"].strip()
+          repo = os.environ["REPO"].strip()
+          ipa_url = f"https://github.com/{repo}/releases/download/{tag}/LosslessMusic-{tag}-unsigned.ipa"
+          endpoint = "https://dl.74520.xyz/api/ios-admin/remote-config"
+          headers = {
+              "X-IOS-Admin-Key": key,
+              "User-Agent": "LosslessMusic-iOS-Release-Sync/1.0",
+              "Accept": "application/json",
+          }
+          get_req = urllib.request.Request(endpoint, headers=headers, method="GET")
+          with urllib.request.urlopen(get_req, timeout=20) as resp:
+              body = json.loads(resp.read().decode("utf-8"))
+          cfg = (body.get("data") or {}).get("remote_config") or body.get("data") or {}
+          payload = {
+              "maintenance_enabled": bool(cfg.get("maintenance_enabled", False)),
+              "maintenance_message": str(cfg.get("maintenance_message") or "").strip(),
+              "min_ios_os_version": str(cfg.get("min_ios_os_version") or "").strip(),
+              "testflight_url": str(cfg.get("testflight_url") or "").strip(),
+              "ipa_download_url": ipa_url,
+              "default_platform": str(cfg.get("default_platform") or "").strip(),
+              "announcement_mode": str(cfg.get("announcement_mode") or "popup").strip(),
+              "feature_flags": cfg.get("feature_flags") if isinstance(cfg.get("feature_flags"), list) else [],
+          }
+          post_req = urllib.request.Request(
+              endpoint,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={**headers, "Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(post_req, timeout=20) as resp:
+              print("Synced ipa_download_url:", ipa_url, "HTTP", resp.status)
+          PY

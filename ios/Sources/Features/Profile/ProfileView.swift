@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreImage
+import Photos
 import UIKit
 
 struct ProfileView: View {
@@ -107,6 +108,15 @@ struct ProfileView: View {
                         ) {
                             ForEach(AudioQuality.selectableDownloadQualities) { q in
                                 Text(q.displayName).tag(q.rawValue)
+                            }
+                        }
+                        Divider().padding(.leading, 16)
+                        cardPickerRow(
+                            label: L10n.t("默认搜索平台", "デフォルト検索プラットフォーム"),
+                            selection: $settings.defaultSearchPlatform
+                        ) {
+                            ForEach(MusicPlatform.allCases) { plat in
+                                Text(plat.displayName).tag(plat)
                             }
                         }
                         Divider().padding(.leading, 16)
@@ -366,9 +376,28 @@ struct ProfileView: View {
 
 private struct ProfileCacheSectionCard: View {
     @ObservedObject private var streamCache = AudioStreamCache.shared
+    @ObservedObject private var settings = AppSettings.shared
+    @State private var sliderValue: Double = 1
     let onCleared: () -> Void
 
+    private func sliderStep(from limitGB: Int) -> Double {
+        limitGB <= 0 ? 11.0 : Double(min(10, max(1, limitGB)))
+    }
+
+    private func limitLabel(for step: Int) -> String {
+        step >= 11 ? L10n.t("无限制", "無制限") : "\(step) GB"
+    }
+
+    private func commitLimit() {
+        let step = Int(sliderValue.rounded())
+        let targetGB = step >= 11 ? 0 : min(10, max(1, step))
+        if settings.streamCacheLimitGB != targetGB {
+            settings.streamCacheLimitGB = targetGB
+        }
+    }
+
     var body: some View {
+        let displayStep = Int(sliderValue.rounded())
         VStack(alignment: .leading, spacing: 6) {
             Text(L10n.t("存储与缓存", "ストレージとキャッシュ"))
                 .font(.footnote)
@@ -380,12 +409,50 @@ private struct ProfileCacheSectionCard: View {
                     Text(L10n.t("流媒体音频缓存", "ストリームキャッシュ"))
                         .foregroundColor(.primary)
                     Spacer()
-                    Text(streamCache.formattedCacheSize)
+                    Text("\(streamCache.formattedCacheSize) / \(limitLabel(for: displayStep))")
                         .foregroundColor(.secondary)
+                        .monospacedDigit()
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .frame(minHeight: 44)
+
+                Divider().padding(.leading, 16)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(L10n.t("缓存容量上限", "キャッシュ上限"))
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Text(limitLabel(for: displayStep))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(.accentColor)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: $sliderValue,
+                        in: 1...11,
+                        step: 1,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                commitLimit()
+                            }
+                        }
+                    )
+                    HStack {
+                        Text("1 GB")
+                        Spacer()
+                        Text("5 GB")
+                        Spacer()
+                        Text("10 GB")
+                        Spacer()
+                        Text(L10n.t("无限制", "無制限"))
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
 
                 Divider().padding(.leading, 16)
 
@@ -403,6 +470,15 @@ private struct ProfileCacheSectionCard: View {
             }
             .background(Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .onAppear {
+            sliderValue = sliderStep(from: settings.streamCacheLimitGB)
+        }
+        .onChange(of: settings.streamCacheLimitGB) { newVal in
+            let expected = sliderStep(from: newVal)
+            if abs(sliderValue - expected) > 0.1 {
+                sliderValue = expected
+            }
         }
     }
 }
@@ -646,6 +722,25 @@ struct OpenSubsonicView: View {
     }
 }
 
+private final class CommunityNoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+private enum AppLoginLaunchResult {
+    case directNativeConfirm(appName: String)
+    case savedToPhotosAndOpenedScanner(appName: String)
+    case openedScannerOnly(appName: String)
+    case fallbackOnly
+}
+
 struct CommunityPoolView: View {
     @EnvironmentObject private var auth: AuthStore
 
@@ -751,14 +846,14 @@ struct CommunityPoolView: View {
             }
 
             Section {
-                Text(L10n.t("无需扫码截图，点击下方按钮将直接拉起对应 App 完成授权并自动回传状态。", "QRスクショ不要で、下のボタンから各アプリを直接起動してログイン連携できます。"))
+                Text(L10n.t("QQ 与酷狗支持直接拉起原生确认登录页；网易云与微信因官方防钓鱼限制，将自动保存高清二维码到相册并打开扫一扫（选相册识别即可）。", "QQとKugouはアプリのネイティブ確認画面を直接起動します。網易雲とWeChatは公式仕様により、QR画像を写真に自動保存してスキャナーを起動します（アルバムから選択して承認）。"))
                     .font(.caption)
                     .foregroundColor(.secondary)
 
-                oneTapButton(platform: "qqmusic", title: L10n.t("QQ 音乐 (QQ 一键授权)", "QQ音楽 (QQアプリでログイン)"), systemImage: "message.circle.fill", tint: .blue)
-                oneTapButton(platform: "neteasemusic", title: L10n.t("网易云音乐 (一键跳转授权)", "網易雲音楽 (アプリでログイン)"), systemImage: "music.note.circle.fill", tint: .red)
-                oneTapButton(platform: "kugou", title: L10n.t("酷狗音乐 (一键跳转授权)", "Kugou (アプリでログイン)"), systemImage: "headphones.circle.fill", tint: .cyan)
-                oneTapButton(platform: "qqmusic_wx", title: L10n.t("QQ 音乐 (微信授权)", "QQ音楽 (WeChatでログイン)"), systemImage: "bubble.left.and.bubble.right.fill", tint: .green)
+                oneTapButton(platform: "qqmusic", title: L10n.t("QQ 音乐 (QQ 快捷确认登录)", "QQ音楽 (QQアプリで確認ログイン)"), systemImage: "message.circle.fill", tint: .blue)
+                oneTapButton(platform: "neteasemusic", title: L10n.t("网易云音乐 (保存二维码并扫一扫)", "網易雲音楽 (QR保存してスキャン)"), systemImage: "record.circle.fill", tint: .red)
+                oneTapButton(platform: "kugou", title: L10n.t("酷狗音乐 (App 快捷确认登录)", "Kugou (アプリで確認ログイン)"), systemImage: "headphones.circle.fill", tint: .cyan)
+                oneTapButton(platform: "qqmusic_wx", title: L10n.t("QQ 音乐 (保存二维码并微信扫一扫)", "QQ音楽 (QR保存してWeChatスキャン)"), systemImage: "bubble.left.and.bubble.right.fill", tint: .green)
 
                 if let qrStatusText = qrStatusText {
                     HStack(spacing: 8) {
@@ -771,32 +866,44 @@ struct CommunityPoolView: View {
                     }
                 }
 
-                if let qrURL = extractedQrURL {
-                    HStack {
+                if activeQrSession != nil || extractedQrURL != nil {
+                    HStack(spacing: 12) {
                         Button(L10n.t("重新跳转授权", "もう一度アプリを開く")) {
-                            if let plat = activeQrPlatform {
-                                _ = openLoginViaAppScheme(platform: plat, qrURLString: qrURL)
+                            guard let plat = activeQrPlatform else { return }
+                            let uiImage = activeQrSession?.qrImage.flatMap { decodeBase64Image($0) }
+                            let qrURL = extractedQrURL
+                            Task {
+                                let result = await launchPlatformLogin(platform: plat, qrURLString: qrURL, qrImage: uiImage)
+                                applyLaunchResult(result)
                             }
                         }
                         .font(.caption)
+                        .buttonStyle(.borderless)
 
-                        if activeQrPlatform == "neteasemusic",
-                           let scanURL = URL(string: "orpheus://scancode"),
-                           UIApplication.shared.canOpenURL(scanURL) {
+                        if let imgB64 = activeQrSession?.qrImage,
+                           let uiImage = decodeBase64Image(imgB64) {
                             Spacer()
-                            Button(L10n.t("打开扫一扫", "スキャナー起動")) {
-                                UIApplication.shared.open(scanURL)
+                            Button(L10n.t("保存二维码", "QR保存")) {
+                                Task {
+                                    let saved = await saveQRImageToPhotos(uiImage)
+                                    statusMessage = saved
+                                        ? L10n.t("已保存高清二维码到相册", "高画質QRコードを写真に保存しました")
+                                        : L10n.t("保存失败，请在系统设置中允许写入相册权限", "保存できませんでした。設定で写真への追加権限を許可してください")
+                                }
                             }
                             .font(.caption)
+                            .buttonStyle(.borderless)
                         }
 
-                        Spacer()
-
-                        Button(L10n.t("复制授权链接", "リンクをコピー")) {
-                            UIPasteboard.general.string = qrURL
-                            statusMessage = L10n.t("已复制授权链接", "認証リンクをコピーしました")
+                        if let qrURL = extractedQrURL {
+                            Spacer()
+                            Button(L10n.t("复制链接", "リンクコピー")) {
+                                UIPasteboard.general.string = qrURL
+                                statusMessage = L10n.t("已复制授权链接", "認証リンクをコピーしました")
+                            }
+                            .font(.caption)
+                            .buttonStyle(.borderless)
                         }
-                        .font(.caption)
                     }
                 }
 
@@ -881,6 +988,7 @@ struct CommunityPoolView: View {
                 Image(systemName: systemImage)
                     .foregroundColor(tint)
                     .font(.title3)
+                    .frame(width: 24, alignment: .center)
                 Text(title)
                     .font(.subheadline.weight(.medium))
                 Spacer()
@@ -931,15 +1039,13 @@ struct CommunityPoolView: View {
                     return
                 }
 
-                if let b64 = session.qrImage, let payloadURL = extractQRCodePayload(fromBase64: b64) {
-                    extractedQrURL = payloadURL
-                    let opened = openLoginViaAppScheme(platform: platform, qrURLString: payloadURL)
-                    if opened {
-                        qrStatusText = L10n.t("已跳转授权页面，正在等待确认结果...", "アプリを起動しました。承認を待機中...")
-                    } else {
-                        showQrFallback = true
-                        qrStatusText = L10n.t("未能自动拉起 App，请点击“复制授权链接”或使用二维码完成授权...", "自動起動できないため、リンクコピーまたはQRコードをご利用ください...")
-                    }
+                let uiImage = session.qrImage.flatMap { decodeBase64Image($0) }
+                let payloadURL = session.qrImage.flatMap { extractQRCodePayload(fromBase64: $0) }
+                extractedQrURL = payloadURL
+
+                if payloadURL != nil || uiImage != nil {
+                    let result = await launchPlatformLogin(platform: platform, qrURLString: payloadURL, qrImage: uiImage)
+                    applyLaunchResult(result)
                 } else {
                     showQrFallback = true
                     qrStatusText = session.tip ?? L10n.t("请使用二维码或稍后重试，正在轮询结果...", "QRコードで確認してください。結果を待機中...")
@@ -1019,6 +1125,87 @@ struct CommunityPoolView: View {
         return nil
     }
 
+    private func renderPaddedQRImage(from uiImg: UIImage) -> UIImage {
+        let canvasSize = CGSize(width: 600, height: 600)
+        let padding: CGFloat = 48
+        let renderer = UIGraphicsImageRenderer(size: canvasSize)
+        return renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: canvasSize))
+            ctx.cgContext.interpolationQuality = .none
+            uiImg.draw(in: CGRect(
+                x: padding,
+                y: padding,
+                width: canvasSize.width - padding * 2,
+                height: canvasSize.height - padding * 2
+            ))
+        }
+    }
+
+    private func saveQRImageToPhotos(_ image: UIImage) async -> Bool {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            return false
+        }
+        let padded = renderPaddedQRImage(from: image)
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAsset(from: padded)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func jsonString(_ object: Any) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func resolveQQMusicShortURL(_ raw: String) async -> String {
+        guard let startURL = URL(string: raw),
+              startURL.scheme?.lowercased() == "https",
+              startURL.host?.lowercased() == "c6.y.qq.com",
+              startURL.path == "/base/fcgi-bin/u" else {
+            return raw
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: config, delegate: CommunityNoRedirectDelegate(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        var currentURL = startURL
+        for _ in 0..<3 {
+            var request = URLRequest(url: currentURL)
+            request.httpMethod = "GET"
+            do {
+                let (_, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse,
+                      [301, 302, 303, 307, 308].contains(http.statusCode),
+                      let location = http.value(forHTTPHeaderField: "Location"),
+                      let nextURL = URL(string: location, relativeTo: currentURL)?.absoluteURL else {
+                    break
+                }
+                let nextScheme = nextURL.scheme?.lowercased() ?? ""
+                let nextHost = nextURL.host?.lowercased() ?? ""
+                let nextPath = nextURL.path
+                if (nextScheme == "qqmusic" && nextHost == "qq.com" && nextPath == "/other/openid") ||
+                   (nextScheme == "https" && nextHost == "y.qq.com" && nextPath.contains("/qr_code_login/authorize")) {
+                    return nextURL.absoluteString
+                }
+                currentURL = nextURL
+            } catch {
+                break
+            }
+        }
+        return raw
+    }
+
     private func extractQRCodePayload(fromBase64 raw: String) -> String? {
         let cleaned: String
         if let comma = raw.firstIndex(of: ",") {
@@ -1031,20 +1218,7 @@ struct CommunityPoolView: View {
         }
 
         if let uiImg = UIImage(data: data) {
-            let canvasSize = CGSize(width: 600, height: 600)
-            let padding: CGFloat = 48
-            let renderer = UIGraphicsImageRenderer(size: canvasSize)
-            let rendered = renderer.image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(CGRect(origin: .zero, size: canvasSize))
-                ctx.cgContext.interpolationQuality = .none
-                uiImg.draw(in: CGRect(
-                    x: padding,
-                    y: padding,
-                    width: canvasSize.width - padding * 2,
-                    height: canvasSize.height - padding * 2
-                ))
-            }
+            let rendered = renderPaddedQRImage(from: uiImg)
             if let ci = CIImage(image: rendered),
                let payload = detectQR(in: ci) {
                 return payload
@@ -1058,60 +1232,131 @@ struct CommunityPoolView: View {
         return nil
     }
 
-    @discardableResult
-    private func openLoginViaAppScheme(platform: String, qrURLString: String) -> Bool {
-        let lowerPlat = platform.lowercased()
-        let encodedURL = percentEncodeURIComponent(qrURLString)
+    private func applyLaunchResult(_ result: AppLoginLaunchResult) {
+        switch result {
+        case .directNativeConfirm(let appName):
+            showQrFallback = false
+            qrStatusText = L10n.t(
+                "已打开 \(appName) 确认登录页，请在 App 内点击确认登录...",
+                "\(appName)の確認画面を開きました。アプリ内で承認してください..."
+            )
+        case .savedToPhotosAndOpenedScanner(let appName):
+            showQrFallback = true
+            qrStatusText = L10n.t(
+                "二维码已保存到相册并打开 \(appName) 扫一扫，请选择相册中最新二维码确认登录...",
+                "QRを写真に保存し\(appName)のスキャナーを開きました。アルバムから最新画像を選んで承認してください..."
+            )
+        case .openedScannerOnly(let appName):
+            showQrFallback = true
+            qrStatusText = L10n.t(
+                "已打开 \(appName) 扫一扫（未授予相册写入权限，请截图下方二维码或直接扫码）...",
+                "\(appName)のスキャナーを開きました（写真保存権限がないため下のQRをスクショして読み込んでください）..."
+            )
+        case .fallbackOnly:
+            showQrFallback = true
+            qrStatusText = L10n.t(
+                "未检测到对应 App，请保存或扫描下方二维码完成授权...",
+                "対象アプリを検出できませんでした。下のQRコードを保存またはスキャンして承認してください..."
+            )
+        }
+    }
 
-        var candidateURLs: [URL] = []
+    private func launchPlatformLogin(platform: String, qrURLString: String?, qrImage: UIImage?) async -> AppLoginLaunchResult {
+        let lowerPlat = platform.lowercased()
 
         if lowerPlat == "qqmusic" {
-            let b64 = Data(qrURLString.utf8).base64EncodedString()
-            let encB64 = percentEncodeURIComponent(b64)
-            if let mqq = URL(string: "mqqapi://forward/url?url_prefix=\(encB64)&version=1&src_type=web"),
-               UIApplication.shared.canOpenURL(mqq) {
-                candidateURLs.append(mqq)
+            if let qrURLString = qrURLString {
+                let effectiveURL = await resolveQQMusicShortURL(qrURLString)
+                let parsed = URL(string: effectiveURL)
+                let scheme = parsed?.scheme?.lowercased() ?? ""
+                let host = parsed?.host?.lowercased() ?? ""
+                let path = parsed?.path ?? ""
+
+                // Subcase A: QQ Music App QR payload (qqmusic:// or y.qq.com/m/client/qr_code_login/authorize.html)
+                if scheme == "qqmusic", let u = parsed, UIApplication.shared.canOpenURL(u),
+                   await UIApplication.shared.open(u, options: [:]) {
+                    return .directNativeConfirm(appName: L10n.t("QQ 音乐", "QQ音楽"))
+                }
+                if host == "y.qq.com", path.contains("/qr_code_login/authorize"),
+                   let payload = jsonString(["url": effectiveURL, "_from_outside": "1"]),
+                   let url = URL(string: "qqmusic://qq.com/ui/openUrl?p=\(percentEncodeURIComponent(payload))"),
+                   UIApplication.shared.canOpenURL(url),
+                   await UIApplication.shared.open(url, options: [:]) {
+                    return .directNativeConfirm(appName: L10n.t("QQ 音乐", "QQ音楽"))
+                }
+
+                // Subcase B: Mobile QQ ptlogin2 / txz.qq.com native confirm dialog
+                let encQR = percentEncodeURIComponent(effectiveURL)
+                let encCB = percentEncodeURIComponent("dlmusic://")
+                for wtScheme in ["wtloginmqq3", "wtloginmqq2", "wtloginmqq"] {
+                    if let url = URL(string: "\(wtScheme)://ptlogin/qlogin?qrcode=\(encQR)&schemacallback=\(encCB)"),
+                       UIApplication.shared.canOpenURL(url),
+                       await UIApplication.shared.open(url, options: [:]) {
+                        return .directNativeConfirm(appName: "QQ")
+                    }
+                }
             }
-            if let direct = URL(string: qrURLString) {
-                candidateURLs.append(direct)
+
+            if let scanURL = URL(string: "mqqapi://qrcode/scan_qrcode?version=1&src_type=app"),
+               UIApplication.shared.canOpenURL(scanURL) {
+                let saved = qrImage != nil ? await saveQRImageToPhotos(qrImage!) : false
+                if await UIApplication.shared.open(scanURL, options: [:]) {
+                    return saved
+                        ? .savedToPhotosAndOpenedScanner(appName: "QQ")
+                        : .openedScannerOnly(appName: "QQ")
+                }
             }
-        } else if lowerPlat == "neteasemusic" || lowerPlat == "netease" {
-            let orpheusStr = "orpheus://openurl?url=\(encodedURL)"
-            if let orpheus = URL(string: orpheusStr),
-               UIApplication.shared.canOpenURL(orpheus) {
-                candidateURLs.append(orpheus)
-            }
-            let encodedScheme = percentEncodeURIComponent(orpheusStr)
-            if let universal = URL(string: "https://m.music.163.com/m/applink/?scheme=\(encodedScheme)") {
-                candidateURLs.append(universal)
-            }
-            if let direct = URL(string: qrURLString) {
-                candidateURLs.append(direct)
-            }
-        } else if lowerPlat == "qqmusic_wx" {
-            if let wx = URL(string: "weixin://dl/scan"),
-               UIApplication.shared.canOpenURL(wx) {
-                candidateURLs.append(wx)
-            }
-            if let direct = URL(string: qrURLString) {
-                candidateURLs.append(direct)
-            }
-        } else if lowerPlat == "kugou" {
-            if let direct = URL(string: qrURLString) {
-                candidateURLs.append(direct)
-            }
-            if let kg = URL(string: "kugouurl://"), UIApplication.shared.canOpenURL(kg) {
-                candidateURLs.append(kg)
-            }
-        } else if let direct = URL(string: qrURLString) {
-            candidateURLs.append(direct)
+            return .fallbackOnly
         }
 
-        guard let target = candidateURLs.first else {
-            return false
+        if lowerPlat == "kugou" {
+            if let qrURLString = qrURLString {
+                let inner: [String: Any] = ["url": qrURLString, "title": "扫码结果"]
+                let outer: [String: Any] = ["cmd": "303", "jsonStr": inner, "type": 9, "action": 0]
+                if let outerJSON = jsonString(outer),
+                   let url = URL(string: "kugouurl://start.weixin?\(percentEncodeURIComponent(outerJSON))"),
+                   UIApplication.shared.canOpenURL(url),
+                   await UIApplication.shared.open(url, options: [:]) {
+                    return .directNativeConfirm(appName: L10n.t("酷狗音乐", "Kugou"))
+                }
+                if let innerJSON = jsonString(inner),
+                   let uLink = URL(string: "https://mo.kugou.com/universal/?Type=9&Action=0&Json=\(percentEncodeURIComponent(innerJSON))"),
+                   await UIApplication.shared.open(uLink, options: [.universalLinksOnly: true]) {
+                    return .directNativeConfirm(appName: L10n.t("酷狗音乐", "Kugou"))
+                }
+            }
+            return .fallbackOnly
         }
-        UIApplication.shared.open(target)
-        return true
+
+        if lowerPlat == "neteasemusic" || lowerPlat == "netease" {
+            let saved = qrImage != nil ? await saveQRImageToPhotos(qrImage!) : false
+            for candidate in ["orpheus://scancode", "orpheus://"] {
+                if let url = URL(string: candidate),
+                   UIApplication.shared.canOpenURL(url),
+                   await UIApplication.shared.open(url, options: [:]) {
+                    let name = L10n.t("网易云音乐", "網易雲音楽")
+                    return saved
+                        ? .savedToPhotosAndOpenedScanner(appName: name)
+                        : .openedScannerOnly(appName: name)
+                }
+            }
+            return .fallbackOnly
+        }
+
+        if lowerPlat == "qqmusic_wx" {
+            let saved = qrImage != nil ? await saveQRImageToPhotos(qrImage!) : false
+            if let url = URL(string: "weixin://dl/scan"),
+               UIApplication.shared.canOpenURL(url),
+               await UIApplication.shared.open(url, options: [:]) {
+                let name = L10n.t("微信", "WeChat")
+                return saved
+                    ? .savedToPhotosAndOpenedScanner(appName: name)
+                    : .openedScannerOnly(appName: name)
+            }
+            return .fallbackOnly
+        }
+
+        return .fallbackOnly
     }
 }
 
@@ -1124,6 +1369,17 @@ struct AppUpdatesView: View {
 
     var body: some View {
         List {
+            if updateService.maintenanceEnabled {
+                Section(L10n.t("服务维护公告", "メンテナンスのお知らせ")) {
+                    Text(
+                        updateService.maintenanceMessage
+                            ?? L10n.t("服务端正在维护中，部分功能可能暂时不可用。", "現在サーバーメンテナンス中のため、一部機能が利用できない場合があります。")
+                    )
+                    .font(.subheadline)
+                    .foregroundColor(.orange)
+                }
+            }
+
             Section(L10n.t("版本状态", "バージョン状態")) {
                 LabeledContent(L10n.t("当前版本", "現在のバージョン"), value: AppUpdateService.currentDisplayVersion)
                 LabeledContent(
@@ -1137,9 +1393,19 @@ struct AppUpdatesView: View {
                         : L10n.t("当前已是最新版本", "最新バージョンを使用中です")
                 )
 
+                if let tfURL = updateService.testFlightURL {
+                    Button {
+                        openURL(tfURL)
+                    } label: {
+                        Label(
+                            L10n.t("通过 TestFlight 更新", "TestFlight で更新"),
+                            systemImage: "paperplane.fill"
+                        )
+                    }
+                }
+
                 if updateService.hasUpdate,
-                   let latest = updateService.latestRelease,
-                   let downloadURL = latest.ipaDownloadURL {
+                   let downloadURL = updateService.preferredDownloadURL ?? updateService.latestRelease?.ipaDownloadURL {
                     Button {
                         openURL(downloadURL)
                     } label: {
@@ -1222,11 +1488,7 @@ struct AppUpdatesView: View {
                             }
 
                             if let body = release.body?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
-                                Text(body)
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                MarkdownBodyView(text: body)
                             }
 
                             if let pageURL = URL(string: release.htmlUrl) {

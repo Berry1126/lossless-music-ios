@@ -13,6 +13,8 @@ final class AppSettings: ObservableObject {
         static let lockScreenLyricsEnabled = "dlmusic.lockScreenLyricsEnabled"
         static let miniPlayerLyricsEnabled = "dlmusic.miniPlayerLyricsEnabled"
         static let aggressivePrebufferEnabled = "dlmusic.aggressivePrebufferEnabled"
+        static let streamCacheLimitGB = "dlmusic.streamCacheLimitGB"
+        static let defaultSearchPlatform = "dlmusic.defaultSearchPlatform"
         static let appLanguage = L10n.storageKey
     }
 
@@ -63,6 +65,19 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    @Published var streamCacheLimitGB: Int {
+        didSet {
+            UserDefaults.standard.set(streamCacheLimitGB, forKey: Keys.streamCacheLimitGB)
+            AudioStreamCache.shared.updateMaxCacheLimit(gb: streamCacheLimitGB)
+        }
+    }
+
+    @Published var defaultSearchPlatform: MusicPlatform {
+        didSet {
+            UserDefaults.standard.set(defaultSearchPlatform.rawValue, forKey: Keys.defaultSearchPlatform)
+        }
+    }
+
     @Published var appLanguage: AppLanguage {
         didSet {
             UserDefaults.standard.set(appLanguage.rawValue, forKey: Keys.appLanguage)
@@ -100,6 +115,19 @@ final class AppSettings: ObservableObject {
         } else {
             self.aggressivePrebufferEnabled = UserDefaults.standard.bool(forKey: Keys.aggressivePrebufferEnabled)
         }
+        let initialCacheGB: Int
+        if UserDefaults.standard.object(forKey: Keys.streamCacheLimitGB) == nil {
+            initialCacheGB = 1
+        } else {
+            let stored = UserDefaults.standard.integer(forKey: Keys.streamCacheLimitGB)
+            initialCacheGB = stored <= 0 ? 0 : min(10, stored)
+        }
+        self.streamCacheLimitGB = initialCacheGB
+        AudioStreamCache.shared.updateMaxCacheLimit(gb: initialCacheGB)
+
+        let savedSearchPlat = UserDefaults.standard.string(forKey: Keys.defaultSearchPlatform) ?? MusicPlatform.netease.rawValue
+        self.defaultSearchPlatform = MusicPlatform(rawValue: savedSearchPlat) ?? .netease
+
         let savedLang = UserDefaults.standard.string(forKey: Keys.appLanguage) ?? AppLanguage.system.rawValue
         let initialLang = AppLanguage(rawValue: savedLang) ?? .system
         self.appLanguage = initialLang

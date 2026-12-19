@@ -8,24 +8,77 @@ struct DiscoverView: View {
     @State private var hotArtists: [ArtistDto] = []
     @State private var selectedCategory: String?
     @State private var isLoading = false
+    @State private var isRefreshingBatch = false
+    @State private var discoverSeed = 1
     @State private var errorMessage: String?
-    @State private var showAnnouncementDetail = false
+    @State private var selectedAnnouncement: AnnouncementDto?
     @State private var showUpdatesSheet = false
     @State private var dismissedUpdateTag: String?
+
+    private var activeIosAnnouncement: AnnouncementDto? {
+        guard let iosAnn = updateService.iosAnnouncement,
+              iosAnn.enabled == true,
+              let content = iosAnn.content?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !content.isEmpty else {
+            return nil
+        }
+        let mode = {
+            let m = iosAnn.displayMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if !m.isEmpty { return m }
+            return (updateService.remoteConfig?.announcementMode ?? "popup").lowercased()
+        }()
+        guard mode != "silent" else { return nil }
+        return iosAnn.toAnnouncementDto()
+    }
+
+    private var shouldShowGlobalAnnouncement: Bool {
+        guard let ann = auth.announcement, ann.enabled == true,
+              let content = ann.content?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !content.isEmpty else {
+            return false
+        }
+        if let iosAnn = activeIosAnnouncement,
+           (iosAnn.title ?? "") == (ann.title ?? ""),
+           (iosAnn.content ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == content {
+            return false
+        }
+        return true
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 20) {
+                    if updateService.maintenanceEnabled {
+                        maintenanceBanner(
+                            message: updateService.maintenanceMessage
+                                ?? L10n.t("服务端正在维护中，部分功能可能暂时不可用。", "現在サーバーメンテナンス中のため、一部機能が利用できない場合があります。")
+                        )
+                    }
+
                     if updateService.hasUpdate,
                        let latest = updateService.latestRelease,
                        dismissedUpdateTag != latest.tagName {
                         updateAvailableBanner(release: latest)
                     }
 
-                    if let ann = auth.announcement, ann.enabled == true,
-                       let content = ann.content, !content.isEmpty {
-                        announcementCard(title: ann.title ?? L10n.t("系统公告", "お知らせ"), content: content)
+                    if let iosAnn = activeIosAnnouncement,
+                       let content = iosAnn.content?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                        announcementCard(
+                            title: iosAnn.title ?? L10n.t("iOS 专属公告", "iOS お知らせ"),
+                            content: content,
+                            announcement: iosAnn
+                        )
+                    }
+
+                    if shouldShowGlobalAnnouncement,
+                       let ann = auth.announcement,
+                       let content = ann.content?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                        announcementCard(
+                            title: ann.title ?? L10n.t("系统公告", "お知らせ"),
+                            content: content,
+                            announcement: ann
+                        )
                     }
 
                     if let categories = homeData?.categories, !categories.isEmpty {
@@ -33,11 +86,13 @@ struct DiscoverView: View {
                             HStack(spacing: 8) {
                                 categoryChip(title: L10n.t("全部", "すべて"), isSelected: selectedCategory == nil) {
                                     selectedCategory = nil
+                                    discoverSeed = 1
                                     Task { await loadHome(refresh: false) }
                                 }
                                 ForEach(categories, id: \.self) { cat in
                                     categoryChip(title: cat, isSelected: selectedCategory == cat) {
                                         selectedCategory = cat
+                                        discoverSeed = 1
                                         Task { await loadHome(refresh: false) }
                                     }
                                 }
@@ -64,7 +119,30 @@ struct DiscoverView: View {
                     }
 
                     if let playlists = homeData?.playlists, !playlists.isEmpty {
-                        sectionHeader(title: L10n.t("精选歌单", "おすすめプレイリスト"))
+                        HStack {
+                            Text(L10n.t("精选歌单", "おすすめプレイリスト"))
+                                .font(.title3.bold())
+                            Spacer()
+                            Button {
+                                Task { await shuffleDiscoverBatch() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if isRefreshingBatch {
+                                        ProgressView()
+                                            .scaleEffect(0.75)
+                                    } else {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    Text(L10n.t("换一批", "入れ替え"))
+                                        .font(.subheadline.weight(.medium))
+                                }
+                                .foregroundColor(.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isRefreshingBatch)
+                        }
+                        .padding(.horizontal)
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
                             ForEach(playlists) { pl in
                                 NavigationLink {
@@ -139,7 +217,8 @@ struct DiscoverView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await loadHome(refresh: true) }
+                        discoverSeed += 1
+                        Task { await loadHome(refresh: true, seed: "\(discoverSeed)") }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -159,8 +238,13 @@ struct DiscoverView: View {
                     await loadAll()
                 }
             }
-            .sheet(isPresented: $showAnnouncementDetail) {
-                if let ann = auth.announcement {
+            .sheet(
+                isPresented: Binding(
+                    get: { selectedAnnouncement != nil },
+                    set: { if !$0 { selectedAnnouncement = nil } }
+                )
+            ) {
+                if let ann = selectedAnnouncement {
                     AnnouncementDetailSheet(announcement: ann)
                         .presentationDetents([.medium, .large])
                         .presentationDragIndicator(.visible)
@@ -180,12 +264,37 @@ struct DiscoverView: View {
         _ = await (h, a)
     }
 
-    private func loadHome(refresh: Bool) async {
+    private func loadHome(refresh: Bool, seed: String? = nil) async {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         do {
-            homeData = try await APIClient.shared.discoverHome(category: selectedCategory, limit: 20, refresh: refresh)
+            homeData = try await APIClient.shared.discoverHome(
+                source: "all",
+                category: selectedCategory ?? "全部",
+                limit: 20,
+                refresh: refresh,
+                seed: seed
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func shuffleDiscoverBatch() async {
+        guard !isRefreshingBatch else { return }
+        discoverSeed += 1
+        isRefreshingBatch = true
+        defer { isRefreshingBatch = false }
+        do {
+            let next = try await APIClient.shared.discoverHome(
+                source: "all",
+                category: selectedCategory ?? "全部",
+                limit: 20,
+                refresh: true,
+                seed: "\(discoverSeed)"
+            )
+            homeData = next
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -203,9 +312,34 @@ struct DiscoverView: View {
             .padding(.horizontal)
     }
 
-    private func announcementCard(title: String, content: String) -> some View {
+    private func maintenanceBanner(message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "wrench.and.screwdriver.fill")
+                .foregroundColor(.orange)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.t("服务维护公告", "メンテナンスのお知らせ"))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.orange.opacity(0.32), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal)
+    }
+
+    private func announcementCard(title: String, content: String, announcement: AnnouncementDto) -> some View {
         Button {
-            showAnnouncementDetail = true
+            selectedAnnouncement = announcement
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -394,6 +528,8 @@ struct ChartDetailView: View {
     let chart: ChartMetaDto
     @State private var tracks: [TrackDto] = []
     @State private var isLoading = false
+    @State private var isRefreshingBatch = false
+    @State private var discoverSeed = 1
     @State private var errorMessage: String?
     @State private var sheetTrack: TrackDto?
 
@@ -776,7 +912,7 @@ struct AlbumDetailView: View {
     }
 }
 
-private struct AnnouncementDetailSheet: View {
+struct AnnouncementDetailSheet: View {
     let announcement: AnnouncementDto
     @Environment(\.dismiss) private var dismiss
 
