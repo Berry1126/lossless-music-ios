@@ -81,14 +81,14 @@ jobs:
           fi
           python3 - <<'PY'
           import json, os, urllib.request
-          key = os.environ["IOS_ADMIN_KEY"].strip()
+          key = os.environ["IOS_ADMIN_KEY"].lstrip("\ufeff").strip()
           tag = os.environ["TAG"].strip()
           repo = os.environ["REPO"].strip()
           ipa_url = f"https://github.com/{repo}/releases/download/{tag}/LosslessMusic-{tag}-unsigned.ipa"
           endpoint = "https://dl.74520.xyz/api/ios-admin/remote-config"
           headers = {
               "X-IOS-Admin-Key": key,
-              "User-Agent": "LosslessMusic-iOS-Release-Sync/1.0",
+              "User-Agent": f"LosslessMusic/{tag.lstrip('v')} CFNetwork/1498.700.2 Darwin/23.6.0",
               "Accept": "application/json",
           }
           get_req = urllib.request.Request(endpoint, headers=headers, method="GET")
