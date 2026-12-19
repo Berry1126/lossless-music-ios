@@ -198,15 +198,18 @@ final class AppUpdateService: ObservableObject {
         }
         defer { isChecking = false }
 
+        let endpoint = Self.releasesEndpoint
+        let currentVer = Self.currentVersion
+
         async let policyTask: IosPolicyDto? = {
             (try? await APIClient.shared.appInfo())?.iosPolicy
         }()
         async let releasesTask: Result<[GitHubReleaseDto], Error> = {
             do {
-                var request = URLRequest(url: Self.releasesEndpoint)
+                var request = URLRequest(url: endpoint)
                 request.timeoutInterval = 15
                 request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                request.setValue("LosslessMusic-iOS/\(Self.currentVersion)", forHTTPHeaderField: "User-Agent")
+                request.setValue("LosslessMusic-iOS/\(currentVer)", forHTTPHeaderField: "User-Agent")
 
                 let (data, response) = try await URLSession.shared.data(for: request)
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
