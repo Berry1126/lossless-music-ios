@@ -5,142 +5,202 @@ import UIKit
 struct ProfileView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
-    @ObservedObject private var streamCache = AudioStreamCache.shared
-    @ObservedObject private var updateService = AppUpdateService.shared
 
     @State private var showAuthSheet = false
     @State private var profileBundle: UserProfileBundle?
     @State private var statusMessage: String?
+    @State private var didLoadInitialProfile = false
 
     var body: some View {
         NavigationStack {
-            List {
-                accountHeaderSection
+            ScrollView {
+                VStack(spacing: 20) {
+                    accountHeaderCard
 
-                if let quota = profileBundle?.quota ?? auth.quota {
-                    Section(L10n.t("每日配额", "1日のクォータ")) {
-                        LabeledContent(L10n.t("下载配额", "ダウンロード残り"), value: "\(quota.remaining ?? 0) / \(quota.limit ?? 0)")
-                        if let playQ = quota.losslessPlayQuota {
-                            if playQ.unlimited == true {
-                                LabeledContent(L10n.t("无损播放", "ロスレス再生"), value: L10n.t("不限量", "無制限"))
-                            } else {
-                                LabeledContent(L10n.t("无损播放剩余", "ロスレス再生残り"), value: "\(playQ.remaining ?? 0) / \(playQ.limit ?? 0)")
+                    if let quota = profileBundle?.quota ?? auth.quota {
+                        settingsCard(title: L10n.t("每日配额", "1日のクォータ")) {
+                            cardValueRow(
+                                label: L10n.t("下载配额", "ダウンロード残り"),
+                                value: "\(quota.remaining ?? 0) / \(quota.limit ?? 0)"
+                            )
+                            if let playQ = quota.losslessPlayQuota {
+                                Divider().padding(.leading, 16)
+                                if playQ.unlimited == true {
+                                    cardValueRow(
+                                        label: L10n.t("无损播放", "ロスレス再生"),
+                                        value: L10n.t("不限量", "無制限")
+                                    )
+                                } else {
+                                    cardValueRow(
+                                        label: L10n.t("无损播放剩余", "ロスレス再生残り"),
+                                        value: "\(playQ.remaining ?? 0) / \(playQ.limit ?? 0)"
+                                    )
+                                }
+                            }
+                            if quota.isVipContributor == true {
+                                Divider().padding(.leading, 16)
+                                HStack(spacing: 10) {
+                                    Image(systemName: "crown.fill")
+                                        .foregroundColor(.orange)
+                                        .frame(width: 22)
+                                    Text(L10n.t("社区 VIP 贡献者", "コミュニティVIP貢献者"))
+                                        .foregroundColor(.orange)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
                             }
                         }
-                        if quota.isVipContributor == true {
-                            Label(L10n.t("社区 VIP 贡献者", "コミュニティVIP貢献者"), systemImage: "crown.fill")
-                                .foregroundColor(.orange)
-                        }
                     }
-                }
 
-                if auth.isAuthenticated {
-                    Section(L10n.t("云端功能", "クラウド機能")) {
-                        NavigationLink {
-                            UserInsightsView()
-                        } label: {
-                            Label(L10n.t("听歌数据报告", "再生レポート"), systemImage: "chart.bar.xaxis")
-                        }
-                        NavigationLink {
-                            OpenSubsonicView()
-                        } label: {
-                            Label(L10n.t("OpenSubsonic 第三方接入", "OpenSubsonic 外部連携"), systemImage: "server.rack")
-                        }
-                        NavigationLink {
-                            CommunityPoolView()
-                        } label: {
-                            Label(L10n.t("社区 VIP 共享池", "コミュニティVIP共有プール"), systemImage: "person.3.fill")
-                        }
-                    }
-                }
+                    if auth.isAuthenticated {
+                        settingsCard(title: L10n.t("云端功能", "クラウド機能")) {
+                            NavigationLink {
+                                UserInsightsView()
+                            } label: {
+                                settingsNavRow(
+                                    title: L10n.t("听歌数据报告", "再生レポート"),
+                                    systemImage: "chart.bar.xaxis"
+                                )
+                            }
+                            .buttonStyle(.plain)
 
-                Section(L10n.t("音频与播放设置", "オーディオと再生設定")) {
-                    Picker(L10n.t("默认播放音质", "デフォルト再生音質"), selection: $settings.preferredPlayQuality) {
-                        ForEach(AudioQuality.selectablePlayQualities) { q in
-                            Text(q.displayName).tag(q.rawValue)
-                        }
-                    }
-                    Picker(L10n.t("默认下载音质", "デフォルト保存音質"), selection: $settings.preferredDownloadQuality) {
-                        ForEach(AudioQuality.selectableDownloadQualities) { q in
-                            Text(q.displayName).tag(q.rawValue)
-                        }
-                    }
-                    Toggle(L10n.t("锁屏/蓝牙曲名显示歌词", "ロック画面・Bluetooth曲名に歌詞表示"), isOn: $settings.lockScreenLyricsEnabled)
-                    Toggle(L10n.t("迷你播放器显示实时歌词", "ミニプレイヤーにリアルタイム歌詞表示"), isOn: $settings.miniPlayerLyricsEnabled)
-                    Toggle(L10n.t("歌词显示译文/音译", "歌詞の翻訳・ルビを表示"), isOn: $settings.showTranslatedLyrics)
-                    Toggle(L10n.t("同步云端播放状态", "クラウド再生状態を同期"), isOn: $settings.autoSyncPlaybackState)
-                    Toggle(L10n.t("提前缓冲与预加载下一首", "再生中の先読みバッファと次曲プリロード"), isOn: $settings.aggressivePrebufferEnabled)
-                }
+                            Divider().padding(.leading, 48)
 
-                Section(L10n.t("界面语言", "言語設定")) {
-                    Picker(L10n.t("语言", "言語"), selection: $settings.appLanguage) {
-                        ForEach(AppLanguage.allCases) { lang in
-                            Text(lang.displayName).tag(lang)
+                            NavigationLink {
+                                OpenSubsonicView()
+                            } label: {
+                                settingsNavRow(
+                                    title: L10n.t("OpenSubsonic 第三方接入", "OpenSubsonic 外部連携"),
+                                    systemImage: "server.rack"
+                                )
+                            }
+                            .buttonStyle(.plain)
+
+                            Divider().padding(.leading, 48)
+
+                            NavigationLink {
+                                CommunityPoolView()
+                            } label: {
+                                settingsNavRow(
+                                    title: L10n.t("社区 VIP 共享池", "コミュニティVIP共有プール"),
+                                    systemImage: "person.3.fill"
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                }
 
-                Section(L10n.t("存储与缓存", "ストレージとキャッシュ")) {
-                    LabeledContent(L10n.t("流媒体音频缓存", "ストリームキャッシュ"), value: streamCache.formattedCacheSize)
-                    Button(L10n.t("清空流媒体缓存", "ストリームキャッシュを消去"), role: .destructive) {
-                        streamCache.clearCache()
+                    settingsCard(title: L10n.t("音频与播放设置", "オーディオと再生設定")) {
+                        cardPickerRow(
+                            label: L10n.t("默认播放音质", "デフォルト再生音質"),
+                            selection: $settings.preferredPlayQuality
+                        ) {
+                            ForEach(AudioQuality.selectablePlayQualities) { q in
+                                Text(q.displayName).tag(q.rawValue)
+                            }
+                        }
+                        Divider().padding(.leading, 16)
+                        cardPickerRow(
+                            label: L10n.t("默认下载音质", "デフォルト保存音質"),
+                            selection: $settings.preferredDownloadQuality
+                        ) {
+                            ForEach(AudioQuality.selectableDownloadQualities) { q in
+                                Text(q.displayName).tag(q.rawValue)
+                            }
+                        }
+                        Divider().padding(.leading, 16)
+                        cardToggleRow(
+                            label: L10n.t("锁屏/蓝牙曲名显示歌词", "ロック画面・Bluetooth曲名に歌詞表示"),
+                            isOn: $settings.lockScreenLyricsEnabled
+                        )
+                        Divider().padding(.leading, 16)
+                        cardToggleRow(
+                            label: L10n.t("迷你播放器显示实时歌词", "ミニプレイヤーにリアルタイム歌詞表示"),
+                            isOn: $settings.miniPlayerLyricsEnabled
+                        )
+                        Divider().padding(.leading, 16)
+                        cardToggleRow(
+                            label: L10n.t("歌词显示译文/音译", "歌詞の翻訳・ルビを表示"),
+                            isOn: $settings.showTranslatedLyrics
+                        )
+                        Divider().padding(.leading, 16)
+                        cardToggleRow(
+                            label: L10n.t("同步云端播放状态", "クラウド再生状態を同期"),
+                            isOn: $settings.autoSyncPlaybackState
+                        )
+                        Divider().padding(.leading, 16)
+                        cardToggleRow(
+                            label: L10n.t("提前缓冲与预加载下一首", "再生中の先読みバッファと次曲プリロード"),
+                            isOn: $settings.aggressivePrebufferEnabled
+                        )
+                    }
+
+                    settingsCard(title: L10n.t("界面语言", "言語設定")) {
+                        cardPickerRow(
+                            label: L10n.t("语言", "言語"),
+                            selection: $settings.appLanguage
+                        ) {
+                            ForEach(AppLanguage.allCases) { lang in
+                                Text(lang.displayName).tag(lang)
+                            }
+                        }
+                    }
+
+                    ProfileCacheSectionCard {
                         statusMessage = L10n.t("已清空流媒体缓存", "ストリームキャッシュを消去しました")
                     }
-                }
 
-                if let statusMessage = statusMessage {
-                    Section {
+                    if let statusMessage = statusMessage {
                         Text(statusMessage)
                             .font(.caption)
                             .foregroundColor(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
                     }
-                }
 
-                Section(L10n.t("关于", "アプリ情報")) {
-                    LabeledContent(L10n.t("版本", "バージョン"), value: AppUpdateService.currentDisplayVersion)
-                    NavigationLink {
-                        AppUpdatesView()
-                    } label: {
-                        HStack {
-                            Text(L10n.t("更新信息与日志", "アップデート情報"))
-                            Spacer()
-                            if updateService.hasUpdate, let latestTag = updateService.latestRelease?.tagName {
-                                Text(L10n.t("新版本 \(latestTag)", "新着 \(latestTag)"))
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Color.green)
-                                    .clipShape(Capsule())
-                            } else if updateService.isChecking {
-                                ProgressView()
-                                    .scaleEffect(0.8)
-                            } else if let latestTag = updateService.latestRelease?.tagName {
-                                Text(latestTag)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
+                    settingsCard(title: L10n.t("关于", "アプリ情報")) {
+                        cardValueRow(
+                            label: L10n.t("版本", "バージョン"),
+                            value: AppUpdateService.currentDisplayVersion
+                        )
+                        Divider().padding(.leading, 16)
+                        NavigationLink {
+                            AppUpdatesView()
+                        } label: {
+                            ProfileUpdatesNavRow()
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if auth.isAuthenticated {
+                        settingsCard {
+                            Button(role: .destructive) {
+                                Task {
+                                    await auth.logout()
+                                    profileBundle = nil
+                                }
+                            } label: {
+                                Text(L10n.t("退出登录", "ログアウト"))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 13)
+                                    .contentShape(Rectangle())
                             }
                         }
                     }
                 }
-
-                if auth.isAuthenticated {
-                    Section {
-                        Button(L10n.t("退出登录", "ログアウト"), role: .destructive) {
-                            Task {
-                                await auth.logout()
-                                profileBundle = nil
-                            }
-                        }
-                    }
-                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
+            .background(Color(.systemGroupedBackground))
             .miniPlayerBottomInset()
             .navigationTitle(L10n.t("我的", "マイページ"))
             .sheet(isPresented: $showAuthSheet) {
                 AuthSheetView()
             }
             .refreshable {
+                AudioStreamCache.shared.refreshCacheSize()
                 await auth.refreshAuth()
                 if auth.isAuthenticated {
                     profileBundle = try? await APIClient.shared.userProfile()
@@ -156,7 +216,9 @@ struct ProfileView: View {
                 }
             }
             .task {
-                streamCache.refreshCacheSize()
+                guard !didLoadInitialProfile else { return }
+                didLoadInitialProfile = true
+                AudioStreamCache.shared.refreshCacheSize()
                 if auth.isAuthenticated {
                     profileBundle = try? await APIClient.shared.userProfile()
                 } else if !auth.isLoading {
@@ -169,8 +231,83 @@ struct ProfileView: View {
         }
     }
 
-    private var accountHeaderSection: some View {
-        Section {
+    private func settingsCard<Content: View>(
+        title: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title = title, !title.isEmpty {
+                Text(title)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 16)
+            }
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private func cardValueRow(label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .foregroundColor(.primary)
+            Spacer()
+            Text(value)
+                .foregroundColor(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 44)
+    }
+
+    private func cardToggleRow(label: String, isOn: Binding<Bool>) -> some View {
+        Toggle(label, isOn: isOn)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+    }
+
+    private func cardPickerRow<SelectionValue: Hashable, Content: View>(
+        label: String,
+        selection: Binding<SelectionValue>,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack {
+            Text(label)
+                .foregroundColor(.primary)
+            Spacer()
+            Picker(label, selection: selection, content: content)
+                .labelsHidden()
+                .pickerStyle(.menu)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .frame(minHeight: 44)
+    }
+
+    private func settingsNavRow(title: String, systemImage: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .foregroundColor(.accentColor)
+                .frame(width: 22)
+            Text(title)
+                .foregroundColor(.primary)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Color(.tertiaryLabel))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private var accountHeaderCard: some View {
+        settingsCard {
             if let user = auth.user {
                 HStack(spacing: 14) {
                     ArtworkImage(urlString: user.avatar, size: 58, cornerRadius: 29)
@@ -194,7 +331,8 @@ struct ProfileView: View {
                     }
                     Spacer()
                 }
-                .padding(.vertical, 4)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             } else {
                 Button {
                     showAuthSheet = true
@@ -206,16 +344,101 @@ struct ProfileView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.t("点击登录 / 注册", "ログイン / 新規登録"))
                                 .font(.headline)
+                                .foregroundColor(.primary)
                             Text(L10n.t("支持本地账号、GitHub、LinuxDo 登录", "ローカルアカウント、GitHub、LinuxDo に対応"))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(Color(.tertiaryLabel))
                     }
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
+    }
+}
+
+private struct ProfileCacheSectionCard: View {
+    @ObservedObject private var streamCache = AudioStreamCache.shared
+    let onCleared: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.t("存储与缓存", "ストレージとキャッシュ"))
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 16)
+
+            VStack(spacing: 0) {
+                HStack {
+                    Text(L10n.t("流媒体音频缓存", "ストリームキャッシュ"))
+                        .foregroundColor(.primary)
+                    Spacer()
+                    Text(streamCache.formattedCacheSize)
+                        .foregroundColor(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(minHeight: 44)
+
+                Divider().padding(.leading, 16)
+
+                Button(role: .destructive) {
+                    streamCache.clearCache()
+                    onCleared()
+                } label: {
+                    Text(L10n.t("清空流媒体缓存", "ストリームキャッシュを消去"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            }
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+}
+
+private struct ProfileUpdatesNavRow: View {
+    @ObservedObject private var updateService = AppUpdateService.shared
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(L10n.t("更新信息与日志", "アップデート情報"))
+                .foregroundColor(.primary)
+            Spacer()
+            if updateService.hasUpdate, let latestTag = updateService.latestRelease?.tagName {
+                Text(L10n.t("新版本 \(latestTag)", "新着 \(latestTag)"))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.green)
+                    .clipShape(Capsule())
+            } else if updateService.isChecking {
+                ProgressView()
+                    .scaleEffect(0.8)
+            } else if let latestTag = updateService.latestRelease?.tagName {
+                Text(latestTag)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(Color(.tertiaryLabel))
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 

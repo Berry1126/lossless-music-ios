@@ -500,6 +500,10 @@ struct AddToPlaylistSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var statusMessage: String?
     @State private var isSubmitting = false
+    @State private var showCreatePlaylistSheet = false
+    @State private var newPlaylistName = ""
+    @State private var newPlaylistDesc = ""
+    @State private var isCreatingPlaylist = false
 
     var body: some View {
         NavigationStack {
@@ -508,7 +512,7 @@ struct AddToPlaylistSheet: View {
                     Text(L10n.t("请先在「我的」页面登录后再收藏到歌单", "「マイページ」でログインしてからプレイリストに追加してください"))
                         .foregroundColor(.secondary)
                 } else if auth.playlists.isEmpty {
-                    Text(L10n.t("暂无自建歌单，请在「音乐库」中新建歌单", "マイプレイリストがありません。「ライブラリ」から新規作成してください"))
+                    Text(L10n.t("暂无自建歌单，可点击右上角「+」新建歌单", "マイプレイリストがありません。右上の「+」から新規作成できます"))
                         .foregroundColor(.secondary)
                 } else {
                     ForEach(auth.playlists) { playlist in
@@ -530,7 +534,7 @@ struct AddToPlaylistSheet: View {
                                 }
                             }
                         }
-                        .disabled(isSubmitting)
+                        .disabled(isSubmitting || isCreatingPlaylist)
                     }
                 }
 
@@ -546,11 +550,65 @@ struct AddToPlaylistSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L10n.t("关闭", "閉じる")) { dismiss() }
                 }
+                if auth.isAuthenticated {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            showCreatePlaylistSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .disabled(isSubmitting || isCreatingPlaylist)
+                    }
+                }
+            }
+            .sheet(isPresented: $showCreatePlaylistSheet) {
+                NavigationStack {
+                    Form {
+                        TextField(L10n.t("歌单名称", "プレイリスト名"), text: $newPlaylistName)
+                        TextField(L10n.t("简介 (可选)", "説明 (任意)"), text: $newPlaylistDesc)
+                    }
+                    .navigationTitle(L10n.t("新建歌单", "新規プレイリスト"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(L10n.t("取消", "キャンセル")) {
+                                showCreatePlaylistSheet = false
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(L10n.t("创建", "作成")) {
+                                createPlaylist()
+                            }
+                            .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreatingPlaylist)
+                        }
+                    }
+                }
             }
             .task {
                 if auth.isAuthenticated {
                     await auth.refreshPlaylists()
                 }
+            }
+        }
+    }
+
+    private func createPlaylist() {
+        let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let desc = newPlaylistDesc.trimmingCharacters(in: .whitespacesAndNewlines)
+        isCreatingPlaylist = true
+        showCreatePlaylistSheet = false
+        statusMessage = nil
+        Task {
+            defer { isCreatingPlaylist = false }
+            do {
+                _ = try await APIClient.shared.createPlaylist(name: name, description: desc)
+                newPlaylistName = ""
+                newPlaylistDesc = ""
+                await auth.refreshPlaylists()
+                statusMessage = L10n.t("已创建歌单「\(name)」，点击即可添加歌曲", "プレイリスト「\(name)」を作成しました。タップして曲を追加できます")
+            } catch {
+                statusMessage = error.localizedDescription
             }
         }
     }
