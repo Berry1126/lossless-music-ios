@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum SearchSegment: String, CaseIterable, Identifiable {
     case songs
@@ -57,6 +58,59 @@ private func isSearchCancellationError(_ error: Error) -> Bool {
     return (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
 }
 
+private struct SearchTagFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var maxX: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            let itemWidth = maxWidth.isFinite ? min(size.width, maxWidth) : size.width
+            if x > 0 && maxWidth.isFinite && x + itemWidth > maxWidth {
+                y += rowHeight + verticalSpacing
+                x = 0
+                rowHeight = 0
+            }
+            maxX = max(maxX, x + itemWidth)
+            x += itemWidth + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : maxX, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let maxWidth = bounds.width
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            let itemWidth = maxWidth > 0 ? min(size.width, maxWidth) : size.width
+            if x > bounds.minX && x + itemWidth > bounds.maxX {
+                y += rowHeight + verticalSpacing
+                x = bounds.minX
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: x, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: itemWidth, height: size.height)
+            )
+            x += itemWidth + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
 struct SearchView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
@@ -74,60 +128,81 @@ struct SearchView: View {
     @State private var isSearching = false
     @State private var hasSearched = false
     @State private var errorMessage: String?
+    @State private var parseNotice: String?
+    @State private var showClearHistoryConfirm = false
     @State private var sheetTrack: TrackDto?
     @State private var searchTask: Task<Void, Never>?
     @State private var searchRequestId = 0
     @State private var historyRequestId = 0
 
+    private let parseSupportedPlatforms: [String] = [
+        "netease", "qqmusic", "kugou", "kuwo", "bilibili"
+    ]
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 10) {
-                Picker(L10n.t("搜索类型", "検索対象"), selection: $segment) {
-                    ForEach(SearchSegment.allCases) { seg in
-                        Text(seg.title).tag(seg)
+            VStack(spacing: 0) {
+                VStack(spacing: 10) {
+                    Picker(L10n.t("搜索类型", "検索対象"), selection: $segment) {
+                        ForEach(SearchSegment.allCases) { seg in
+                            Text(seg.title).tag(seg)
+                        }
                     }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
 
-                if segment != .parse {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(MusicPlatform.allCases) { plat in
-                                Button {
-                                    let isSame = selectedPlatform == plat
-                                    selectedPlatform = plat
-                                    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !trimmed.isEmpty && (!isSame || errorMessage != nil || !hasSearched) {
-                                        triggerSearch()
+                    if segment != .parse {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(MusicPlatform.allCases) { plat in
+                                    let isSelected = selectedPlatform == plat
+                                    Button {
+                                        let isSame = selectedPlatform == plat
+                                        selectedPlatform = plat
+                                        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !trimmed.isEmpty && (!isSame || errorMessage != nil || !hasSearched) {
+                                            triggerSearch()
+                                        }
+                                    } label: {
+                                        Text(plat.displayName)
+                                            .font(.footnote.weight(isSelected ? .semibold : .medium))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 13)
+                                            .frame(minHeight: 32)
+                                            .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
+                                            .foregroundColor(isSelected ? .white : .primary)
+                                            .overlay(
+                                                Capsule()
+                                                    .stroke(isSelected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 0.75)
+                                            )
+                                            .clipShape(Capsule())
+                                            .shadow(color: isSelected ? Color.accentColor.opacity(0.24) : .clear, radius: 5, y: 2)
                                     }
-                                } label: {
-                                    Text(plat.displayName)
-                                        .font(.caption.weight(selectedPlatform == plat ? .semibold : .regular))
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(selectedPlatform == plat ? Color.accentColor : Color.secondary.opacity(0.14))
-                                        .foregroundColor(selectedPlatform == plat ? .white : .primary)
-                                        .clipShape(Capsule())
+                                    .buttonStyle(.plain)
                                 }
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 1)
                         }
-                        .padding(.horizontal)
                     }
                 }
+                .padding(.top, 4)
+                .padding(.bottom, 10)
+
+                Divider()
+                    .opacity(0.45)
 
                 if isSearching {
-                    ProgressView(L10n.t("搜索中...", "検索中..."))
+                    ProgressView(segment == .parse ? L10n.t("解析中...", "解析中...") : L10n.t("搜索中...", "検索中..."))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let errorMessage = errorMessage {
-                    VStack(spacing: 8) {
-                        Text(errorMessage)
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        Button(L10n.t("重试", "再試行")) {
-                            triggerSearch()
-                        }
-                    }
+                    EmptyStateView(
+                        systemImage: "exclamationmark.triangle",
+                        title: segment == .parse ? L10n.t("解析失败", "解析に失敗しました") : L10n.t("搜索失败", "検索に失敗しました"),
+                        subtitle: errorMessage,
+                        actionTitle: L10n.t("重试", "再試行"),
+                        action: { triggerSearch() }
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     resultsContent
@@ -146,6 +221,9 @@ struct SearchView: View {
             }
             .onChange(of: query) { newQuery in
                 let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    parseNotice = nil
+                }
                 if trimmed.isEmpty {
                     searchTask?.cancel()
                     searchTask = nil
@@ -160,6 +238,7 @@ struct SearchView: View {
                 }
             }
             .onChange(of: segment) { _ in
+                parseNotice = nil
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     triggerSearch()
                 } else {
@@ -182,6 +261,16 @@ struct SearchView: View {
             .sheet(item: $sheetTrack) { t in
                 AddToPlaylistSheet(track: t)
             }
+            .confirmationDialog(
+                L10n.t("确定清空全部搜索历史？", "検索履歴をすべて消去しますか？"),
+                isPresented: $showClearHistoryConfirm,
+                titleVisibility: .visible
+            ) {
+                Button(L10n.t("清空历史", "すべて消去"), role: .destructive) {
+                    clearSearchHistory()
+                }
+                Button(L10n.t("取消", "キャンセル"), role: .cancel) {}
+            }
             .task {
                 if auth.isAuthenticated {
                     await loadSearchHistory()
@@ -200,9 +289,14 @@ struct SearchView: View {
                 EmptyStateView(
                     systemImage: "magnifyingglass",
                     title: L10n.t("未找到相关歌曲", "該当する楽曲が見つかりません"),
-                    subtitle: L10n.t("尝试更换关键词或切换全平台搜索", "別のキーワードや全プラットフォーム検索をお試しください")
+                    subtitle: L10n.t("尝试更换关键词或切换全平台搜索", "別のキーワードや全プラットフォーム検索をお試しください"),
+                    actionTitle: selectedPlatform == .all ? nil : L10n.t("全平台搜索", "全プラットフォームで検索"),
+                    action: selectedPlatform == .all ? nil : {
+                        selectedPlatform = .all
+                        triggerSearch()
+                    }
                 )
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let rows = makeSearchIndexedTracks(trackResults)
                 List {
@@ -220,12 +314,25 @@ struct SearchView: View {
             }
 
         case .playlists:
-            if playlistResults.isEmpty && hasSearched {
+            if playlistResults.isEmpty && !hasSearched {
                 EmptyStateView(
                     systemImage: "music.note.list",
-                    title: L10n.t("未找到相关歌单", "該当するプレイリストが見つかりません")
+                    title: L10n.t("搜索歌单", "プレイリストを検索"),
+                    subtitle: L10n.t("输入歌单关键词或风格标签开始探索", "プレイリスト名やジャンルで検索できます")
                 )
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if playlistResults.isEmpty && hasSearched {
+                EmptyStateView(
+                    systemImage: "music.note.list",
+                    title: L10n.t("未找到相关歌单", "該当するプレイリストが見つかりません"),
+                    subtitle: L10n.t("尝试更换关键词或切换全平台搜索", "別のキーワードや全プラットフォーム検索をお試しください"),
+                    actionTitle: selectedPlatform == .all ? nil : L10n.t("全平台搜索", "全プラットフォームで検索"),
+                    action: selectedPlatform == .all ? nil : {
+                        selectedPlatform = .all
+                        triggerSearch()
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let items = makeSearchUniqueItems(playlistResults) { $0.id }
                 List {
@@ -240,7 +347,11 @@ struct SearchView: View {
                             )
                         } label: {
                             HStack(spacing: 12) {
-                                ArtworkImage(urlString: pl.cover, size: 54, cornerRadius: 8)
+                                ArtworkImage(urlString: pl.cover, size: 54, cornerRadius: 10)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                                    )
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(pl.title)
                                         .font(.body.weight(.medium))
@@ -261,6 +372,7 @@ struct SearchView: View {
                                     }
                                 }
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                 }
@@ -269,12 +381,25 @@ struct SearchView: View {
             }
 
         case .artists:
-            if artistResults.isEmpty && hasSearched {
+            if artistResults.isEmpty && !hasSearched {
                 EmptyStateView(
                     systemImage: "person.wave.2",
-                    title: L10n.t("未找到相关歌手", "該当するアーティストが見つかりません")
+                    title: L10n.t("搜索歌手", "アーティストを検索"),
+                    subtitle: L10n.t("输入歌手姓名查看热门歌曲与详情", "アーティスト名で人気曲や詳細を検索できます")
                 )
-                .frame(maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if artistResults.isEmpty && hasSearched {
+                EmptyStateView(
+                    systemImage: "person.wave.2",
+                    title: L10n.t("未找到相关歌手", "該当するアーティストが見つかりません"),
+                    subtitle: L10n.t("尝试更换关键词或切换全平台搜索", "別のキーワードや全プラットフォーム検索をお試しください"),
+                    actionTitle: selectedPlatform == .all ? nil : L10n.t("全平台搜索", "全プラットフォームで検索"),
+                    action: selectedPlatform == .all ? nil : {
+                        selectedPlatform = .all
+                        triggerSearch()
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let items = makeSearchUniqueItems(artistResults) { $0.id }
                 List {
@@ -285,12 +410,17 @@ struct SearchView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 ArtworkImage(urlString: artist.avatar, size: 50, cornerRadius: 25)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                                    )
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(artist.name)
                                         .font(.body.weight(.medium))
                                     PlatformBadge(platform: artist.platform)
                                 }
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                 }
@@ -299,92 +429,340 @@ struct SearchView: View {
             }
 
         case .parse:
-            List {
-                if let parsed = parsedTrack {
-                    let dto = parsed.toTrackDto()
-                    Section(L10n.t("解析结果", "解析結果")) {
-                        TrackRowView(
-                            track: dto,
-                            onTap: { AudioPlayerManager.shared.play(track: dto) },
-                            onAddToPlaylist: { sheetTrack = $0 }
-                        )
-                        if let q = parsed.quality {
-                            LabeledContent(L10n.t("音质", "音質"), value: q.uppercased())
+            linkParseView
+        }
+    }
+
+    private var linkParseView: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "link")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(.accentColor)
+                            .frame(width: 32, height: 32)
+                            .background(Color.accentColor.opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.t("链接与口令解析", "リンク・共有テキスト解析"))
+                                .font(.subheadline.weight(.bold))
+                            Text(L10n.t("支持一键粘贴并直接播放无损音源", "ワンタップ貼り付けでロスレス音源を直接再生"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
                         }
-                        if let f = parsed.format {
-                            LabeledContent(L10n.t("格式", "形式"), value: f.uppercased())
-                        }
-                        if let ms = parsed.parseTimeMs {
-                            LabeledContent(L10n.t("耗时", "所要時間"), value: "\(ms) ms")
+                        Spacer()
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(parseSupportedPlatforms, id: \.self) { plat in
+                                PlatformBadge(platform: plat)
+                            }
                         }
                     }
-                } else {
-                    Section {
-                        Text(L10n.t("在顶部搜索框粘贴网易云 / QQ音乐 / 酷狗 / 酷我 / B站链接或分享口令后按搜索即可解析。", "上部の検索欄に網易雲 / QQ音楽 / Kugou / Kuwo / Bilibili のリンクまたは共有テキストを貼り付けて検索すると解析されます。"))
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            pasteAndParse()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "doc.on.clipboard.fill")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(L10n.t("粘贴并解析", "ペーストして解析"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(Color.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        let hasQuery = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if hasQuery {
+                            Button {
+                                triggerSearch()
+                            } label: {
+                                Image(systemName: "arrow.right.circle.fill")
+                                    .font(.title3)
+                                    .foregroundColor(.accentColor)
+                                    .frame(width: 44, height: 42)
+                                    .background(Color.accentColor.opacity(0.14))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if let parseNotice = parseNotice, !parseNotice.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                            Text(parseNotice)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                        }
                     }
                 }
+                .padding(14)
+                .background(Color(.secondarySystemBackground))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                if let parsed = parsedTrack {
+                    parsedTrackPreviewCard(parsed)
+                }
             }
-            .miniPlayerBottomInset()
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 16)
         }
+        .miniPlayerBottomInset()
+    }
+
+    private func parsedTrackPreviewCard(_ parsed: ParsedTrackData) -> some View {
+        let dto = parsed.toTrackDto()
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.green)
+                Text(L10n.t("解析成功", "解析完了"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.green)
+                Spacer()
+                if let cached = parsed.fromCache, cached {
+                    Text(L10n.t("缓存", "キャッシュ"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.16))
+                        .clipShape(Capsule())
+                }
+            }
+
+            HStack(spacing: 12) {
+                ArtworkImage(urlString: dto.cover, size: 70, cornerRadius: 10)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+                    )
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(dto.title)
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                        .lineLimit(2)
+                    Text(dto.displayArtist)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        PlatformBadge(platform: dto.platform)
+                        if let q = parsed.quality, !q.isEmpty {
+                            QualityBadge(text: q)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            if parsed.quality != nil || parsed.format != nil || parsed.parseTimeMs != nil {
+                HStack(spacing: 8) {
+                    parsedMetricCell(
+                        label: L10n.t("音质", "音質"),
+                        value: (parsed.quality ?? "-").uppercased()
+                    )
+                    parsedMetricCell(
+                        label: L10n.t("格式", "形式"),
+                        value: (parsed.format ?? "-").uppercased()
+                    )
+                    parsedMetricCell(
+                        label: L10n.t("耗时", "所要時間"),
+                        value: parsed.parseTimeMs.map { "\($0) ms" } ?? "-"
+                    )
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    AudioPlayerManager.shared.play(track: dto)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                        Text(L10n.t("立即播放", "今すぐ再生"))
+                            .font(.subheadline.weight(.bold))
+                    }
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background(Color.accentColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    sheetTrack = dto
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.subheadline.weight(.semibold))
+                        Text(L10n.t("收藏", "追加"))
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .foregroundColor(.primary)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 42)
+                    .background(Color(.tertiarySystemBackground))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    AudioPlayerManager.shared.enqueue(track: dto)
+                } label: {
+                    Image(systemName: "text.badge.plus")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .frame(width: 42, height: 42)
+                        .background(Color(.tertiarySystemBackground))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
+        .background(Color(.secondarySystemBackground))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.accentColor.opacity(0.28), lineWidth: 0.75)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func parsedMetricCell(label: String, value: String) -> some View {
+        VStack(spacing: 2) {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.secondary)
+            Text(value)
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundColor(.primary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(Color(.tertiarySystemBackground).opacity(0.7))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var searchHistoryView: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 if !historyItems.isEmpty {
                     HStack {
                         Text(L10n.t("搜索历史", "検索履歴"))
                             .font(.headline)
                         Spacer()
-                        Button(L10n.t("清空", "消去")) {
-                            historyRequestId += 1
-                            let previous = historyItems
-                            historyItems = []
-                            Task {
-                                do {
-                                    _ = try await APIClient.shared.deleteSearchHistory()
-                                } catch {
-                                    historyItems = previous
-                                }
+                        Button {
+                            showClearHistoryConfirm = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "trash")
+                                    .font(.caption2.weight(.semibold))
+                                Text(L10n.t("清空", "消去"))
+                                    .font(.caption.weight(.semibold))
                             }
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(Capsule())
                         }
-                        .font(.caption)
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal)
+                    .padding(.horizontal, 16)
 
                     let uniqueHistory = makeSearchUniqueItems(historyItems) { $0.id }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], alignment: .leading, spacing: 8) {
+                    SearchTagFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                         ForEach(uniqueHistory) { entry in
                             let item = entry.value
                             Button {
                                 query = item.keyword
                                 triggerSearch()
                             } label: {
-                                Text(item.keyword)
-                                    .font(.subheadline)
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(Color(.secondarySystemBackground))
-                                    .clipShape(Capsule())
+                                HStack(spacing: 5) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                    Text(item.keyword)
+                                        .font(.subheadline)
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color(.secondarySystemBackground))
+                                .overlay(
+                                    Capsule()
+                                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+                                )
+                                .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal)
+                    .padding(.horizontal, 16)
                 } else {
-                    Text(L10n.t("输入关键词开始搜索多平台无损音乐", "キーワードを入力して各プラットフォームのロスレス楽曲を検索"))
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 60)
+                    EmptyStateView(
+                        systemImage: "magnifyingglass",
+                        title: L10n.t("搜索无损音乐", "ロスレス楽曲を検索"),
+                        subtitle: L10n.t("输入关键词开始搜索多平台无损音乐", "キーワードを入力して各プラットフォームのロスレス楽曲を検索")
+                    )
+                    .padding(.top, 24)
                 }
             }
-            .padding(.top, 12)
+            .padding(.top, 14)
         }
         .miniPlayerBottomInset()
+    }
+
+    private func pasteAndParse() {
+        let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else {
+            parseNotice = L10n.t("剪贴板中没有文本", "クリップボードにテキストがありません")
+            return
+        }
+        parseNotice = nil
+        query = raw
+        triggerSearch()
+    }
+
+    private func clearSearchHistory() {
+        historyRequestId += 1
+        let previous = historyItems
+        historyItems = []
+        Task {
+            do {
+                _ = try await APIClient.shared.deleteSearchHistory()
+            } catch {
+                historyItems = previous
+            }
+        }
     }
 
     private func triggerSearch() {

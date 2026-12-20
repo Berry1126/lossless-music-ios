@@ -100,40 +100,30 @@ struct DiscoverView: View {
         return true
     }
 
+    private var activeAnnouncements: [AnnouncementDto] {
+        var result: [AnnouncementDto] = []
+        if let iosAnn = activeIosAnnouncement {
+            result.append(iosAnn)
+        }
+        if shouldShowGlobalAnnouncement, let ann = auth.announcement {
+            result.append(ann)
+        }
+        return result
+    }
+
+    private var hasAnyTopBanner: Bool {
+        let showUpdate = updateService.hasUpdate
+            && updateService.latestRelease != nil
+            && dismissedUpdateTag != updateService.latestRelease?.tagName
+        return updateService.maintenanceEnabled || showUpdate || !activeAnnouncements.isEmpty
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    if updateService.maintenanceEnabled {
-                        maintenanceBanner(
-                            message: updateService.maintenanceMessage
-                                ?? L10n.t("服务端正在维护中，部分功能可能暂时不可用。", "現在サーバーメンテナンス中のため、一部機能が利用できない場合があります。")
-                        )
-                    }
-
-                    if updateService.hasUpdate,
-                       let latest = updateService.latestRelease,
-                       dismissedUpdateTag != latest.tagName {
-                        updateAvailableBanner(release: latest)
-                    }
-
-                    if let iosAnn = activeIosAnnouncement,
-                       let content = iosAnn.content?.trimmingCharacters(in: .whitespacesAndNewlines) {
-                        announcementCard(
-                            title: iosAnn.title ?? L10n.t("iOS 专属公告", "iOS お知らせ"),
-                            content: content,
-                            announcement: iosAnn
-                        )
-                    }
-
-                    if shouldShowGlobalAnnouncement,
-                       let ann = auth.announcement,
-                       let content = ann.content?.trimmingCharacters(in: .whitespacesAndNewlines) {
-                        announcementCard(
-                            title: ann.title ?? L10n.t("系统公告", "お知らせ"),
-                            content: content,
-                            announcement: ann
-                        )
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if hasAnyTopBanner {
+                        unifiedTopBanners
                     }
 
                     if let categories = homeData?.categories, !categories.isEmpty {
@@ -156,126 +146,166 @@ struct DiscoverView: View {
                                     }
                                 }
                             }
-                            .padding(.horizontal)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 2)
                         }
                     }
 
                     if let charts = homeData?.charts, !charts.isEmpty {
                         let chartItems = makeDiscoverUniqueItems(charts) { $0.id }
-                        sectionHeader(title: L10n.t("热门榜单", "人気チャート"))
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 14) {
-                                ForEach(chartItems) { item in
-                                    let chart = item.value
-                                    NavigationLink {
-                                        ChartDetailView(chart: chart)
-                                    } label: {
-                                        chartCard(chart)
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionHeader(title: L10n.t("热门榜单", "人気チャート"))
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 12) {
+                                    ForEach(chartItems) { item in
+                                        let chart = item.value
+                                        NavigationLink {
+                                            ChartDetailView(chart: chart)
+                                        } label: {
+                                            chartCard(chart)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 2)
                             }
-                            .padding(.horizontal)
                         }
                     }
 
                     if let playlists = homeData?.playlists, !playlists.isEmpty {
                         let playlistItems = makeDiscoverUniqueItems(playlists) { $0.id }
-                        HStack {
-                            Text(L10n.t("精选歌单", "おすすめプレイリスト"))
-                                .font(.title3.bold())
-                            Spacer()
-                            Button {
-                                startShuffleDiscoverBatch()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    if isRefreshingBatch {
-                                        ProgressView()
-                                            .scaleEffect(0.75)
-                                    } else {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    Text(L10n.t("换一批", "入れ替え"))
-                                        .font(.subheadline.weight(.medium))
-                                }
-                                .foregroundColor(.accentColor)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isRefreshingBatch)
-                        }
-                        .padding(.horizontal)
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
-                            ForEach(playlistItems) { item in
-                                let pl = item.value
-                                NavigationLink {
-                                    RemotePlaylistDetailView(
-                                        title: pl.title,
-                                        platform: pl.platform ?? "netease",
-                                        playlistId: pl.playlistId,
-                                        cover: pl.cover
-                                    )
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(alignment: .center) {
+                                Text(L10n.t("精选歌单", "おすすめプレイリスト"))
+                                    .font(.title3.bold())
+                                Spacer()
+                                Button {
+                                    startShuffleDiscoverBatch()
                                 } label: {
-                                    playlistGridCard(pl)
+                                    HStack(spacing: 5) {
+                                        if isRefreshingBatch {
+                                            ProgressView()
+                                                .scaleEffect(0.72)
+                                                .frame(width: 12, height: 12)
+                                        } else {
+                                            Image(systemName: "arrow.triangle.2.circlepath")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        Text(L10n.t("换一批", "入れ替え"))
+                                            .font(.footnote.weight(.semibold))
+                                    }
+                                    .foregroundColor(.accentColor)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .frame(minHeight: 30)
+                                    .background(Color.accentColor.opacity(0.14))
+                                    .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(isRefreshingBatch)
                             }
-                        }
-                        .padding(.horizontal)
-                    }
+                            .padding(.horizontal, 16)
 
-                    if !hotArtists.isEmpty {
-                        let artistItems = makeDiscoverUniqueItems(Array(hotArtists.prefix(12))) { $0.id }
-                        HStack {
-                            Text(L10n.t("热门歌手", "人気アーティスト"))
-                                .font(.title3.bold())
-                            Spacer()
-                            NavigationLink(L10n.t("全部", "すべて")) {
-                                HotArtistsView()
-                            }
-                            .font(.subheadline)
-                        }
-                        .padding(.horizontal)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 14) {
-                                ForEach(artistItems) { item in
-                                    let artist = item.value
+                            LazyVGrid(
+                                columns: [
+                                    GridItem(.flexible(), spacing: 12, alignment: .top),
+                                    GridItem(.flexible(), spacing: 12, alignment: .top)
+                                ],
+                                spacing: 16
+                            ) {
+                                ForEach(playlistItems) { item in
+                                    let pl = item.value
                                     NavigationLink {
-                                        ArtistDetailView(artist: artist)
+                                        RemotePlaylistDetailView(
+                                            title: pl.title,
+                                            platform: pl.platform ?? "netease",
+                                            playlistId: pl.playlistId,
+                                            cover: pl.cover
+                                        )
                                     } label: {
-                                        VStack(spacing: 6) {
-                                            ArtworkImage(urlString: artist.avatar, size: 72, cornerRadius: 36)
-                                            Text(artist.name)
-                                                .font(.caption.weight(.medium))
-                                                .lineLimit(1)
-                                                .frame(width: 76)
-                                        }
+                                        playlistGridCard(pl)
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .padding(.horizontal)
+                            .padding(.horizontal, 16)
+                        }
+                    }
+
+                    if !hotArtists.isEmpty {
+                        let artistItems = makeDiscoverUniqueItems(Array(hotArtists.prefix(12))) { $0.id }
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .center) {
+                                Text(L10n.t("热门歌手", "人気アーティスト"))
+                                    .font(.title3.bold())
+                                Spacer()
+                                NavigationLink {
+                                    HotArtistsView()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text(L10n.t("全部", "すべて"))
+                                            .font(.footnote.weight(.semibold))
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .foregroundColor(.accentColor)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.accentColor.opacity(0.12))
+                                    .clipShape(Capsule())
+                                }
+                            }
+                            .padding(.horizontal, 16)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    ForEach(artistItems) { item in
+                                        let artist = item.value
+                                        NavigationLink {
+                                            ArtistDetailView(artist: artist)
+                                        } label: {
+                                            VStack(spacing: 6) {
+                                                ArtworkImage(urlString: artist.avatar, size: 72, cornerRadius: 36)
+                                                    .overlay(
+                                                        Circle()
+                                                            .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
+                                                    )
+                                                Text(artist.name)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundColor(.primary)
+                                                    .lineLimit(1)
+                                                    .frame(width: 78)
+                                                Text(MusicPlatform.label(for: artist.platform))
+                                                    .font(.system(size: 10, weight: .medium))
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                            }
                         }
                     }
 
                     if isLoading && homeData == nil {
                         ProgressView(L10n.t("正在加载发现页...", "読み込み中..."))
-                            .frame(maxWidth: .infinity, minHeight: 200)
+                            .frame(maxWidth: .infinity, minHeight: 220)
                     } else if let errorMessage = errorMessage, homeData == nil {
-                        VStack(spacing: 10) {
-                            Text(errorMessage)
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                            Button(L10n.t("重试", "再試行")) {
-                                Task { await loadAll() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 200)
+                        EmptyStateView(
+                            systemImage: "exclamationmark.triangle",
+                            title: L10n.t("加载失败", "読み込みに失敗しました"),
+                            subtitle: errorMessage,
+                            actionTitle: L10n.t("重试", "再試行"),
+                            action: { Task { await loadAll() } }
+                        )
+                        .frame(maxWidth: .infinity, minHeight: 220)
                     }
                 }
-                .padding(.top, 8)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
             }
             .miniPlayerBottomInset()
             .navigationTitle(L10n.t("发现音乐", "音楽を発見"))
@@ -286,6 +316,7 @@ struct DiscoverView: View {
                         startHomeLoad(refresh: true, seed: "\(discoverSeed)")
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .font(.body.weight(.medium))
                     }
                 }
             }
@@ -421,93 +452,106 @@ struct DiscoverView: View {
     private func sectionHeader(title: String) -> some View {
         Text(title)
             .font(.title3.bold())
-            .padding(.horizontal)
+            .padding(.horizontal, 16)
     }
 
-    private func maintenanceBanner(message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "wrench.and.screwdriver.fill")
-                .foregroundColor(.orange)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.t("服务维护公告", "メンテナンスのお知らせ"))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.primary)
-                Text(message)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+    private var unifiedTopBanners: some View {
+        VStack(spacing: 0) {
+            if updateService.maintenanceEnabled {
+                compactMaintenanceRow(
+                    message: updateService.maintenanceMessage
+                        ?? L10n.t("服务端正在维护中，部分功能可能暂时不可用。", "現在サーバーメンテナンス中のため、一部機能が利用できない場合があります。")
+                )
             }
-            Spacer()
+
+            if updateService.hasUpdate,
+               let latest = updateService.latestRelease,
+               dismissedUpdateTag != latest.tagName {
+                if updateService.maintenanceEnabled {
+                    Divider().opacity(0.45).padding(.leading, 40)
+                }
+                compactUpdateRow(release: latest)
+            }
+
+            if let primaryAnnouncement = activeAnnouncements.first {
+                let showDivider = updateService.maintenanceEnabled
+                    || (updateService.hasUpdate
+                        && updateService.latestRelease != nil
+                        && dismissedUpdateTag != updateService.latestRelease?.tagName)
+                if showDivider {
+                    Divider().opacity(0.45).padding(.leading, 40)
+                }
+                compactAnnouncementRow(
+                    announcement: primaryAnnouncement,
+                    extraCount: max(0, activeAnnouncements.count - 1)
+                )
+            }
         }
-        .padding(12)
-        .background(Color.orange.opacity(0.12))
+        .background(Color(.secondarySystemBackground))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.orange.opacity(0.32), lineWidth: 1)
+                .stroke(
+                    updateService.maintenanceEnabled
+                        ? Color.orange.opacity(0.32)
+                        : Color.primary.opacity(0.08),
+                    lineWidth: 0.75
+                )
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .padding(.horizontal)
+        .padding(.horizontal, 16)
     }
 
-    private func announcementCard(title: String, content: String, announcement: AnnouncementDto) -> some View {
-        Button {
-            showUpdatesSheet = false
-            selectedAnnouncementItem = AnnouncementSheetItem(announcement)
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "megaphone.fill")
-                        .foregroundColor(.accentColor)
-                    Text(title)
-                        .font(.subheadline.bold())
-                        .lineLimit(1)
-                    Spacer()
-                    HStack(spacing: 3) {
-                        Text(L10n.t("查看全文", "全文を見る"))
-                            .font(.caption2.weight(.medium))
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundColor(.accentColor)
-                }
-                Text(content)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color.accentColor.opacity(0.09))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal)
-    }
-
-    private func updateAvailableBanner(release: GitHubReleaseDto) -> some View {
+    private func compactMaintenanceRow(message: String) -> some View {
         HStack(spacing: 10) {
+            Image(systemName: "wrench.and.screwdriver.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.orange)
+                .frame(width: 24, height: 24)
+                .background(Color.orange.opacity(0.16))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text(message)
+                .font(.caption.weight(.medium))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(L10n.t("维护中", "メンテ"))
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(.orange)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.orange.opacity(0.15))
+                .clipShape(Capsule())
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.07))
+    }
+
+    private func compactUpdateRow(release: GitHubReleaseDto) -> some View {
+        HStack(spacing: 8) {
             Button {
                 selectedAnnouncementItem = nil
                 showUpdatesSheet = true
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.down.app.fill")
-                        .font(.title3)
-                        .foregroundColor(.accentColor)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.t("发现新版本 \(release.tagName)", "新バージョン \(release.tagName) が利用可能"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundColor(.primary)
-                        Text(L10n.t("点击查看更新说明并下载", "タップして更新内容を確認・ダウンロード"))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(.green)
+                        .frame(width: 24, height: 24)
+                        .background(Color.green.opacity(0.16))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    Text(L10n.t("发现新版本 \(release.tagName)", "新バージョン \(release.tagName)"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(L10n.t("查看", "詳細"))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.green)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.green.opacity(0.14))
+                        .clipShape(Capsule())
                 }
                 .contentShape(Rectangle())
             }
@@ -517,42 +561,101 @@ struct DiscoverView: View {
                 dismissedUpdateTag = release.tagName
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundColor(.secondary)
                     .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(12)
-        .background(Color.green.opacity(0.10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Color.green.opacity(0.28), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .padding(.horizontal)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .padding(.vertical, 7)
+        .background(Color.green.opacity(0.05))
+    }
+
+    private func compactAnnouncementRow(announcement: AnnouncementDto, extraCount: Int) -> some View {
+        let title = announcement.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = announcement.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let headline = (title?.isEmpty == false ? title! : content)
+        return Button {
+            showUpdatesSheet = false
+            selectedAnnouncementItem = AnnouncementSheetItem(announcement)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "megaphone.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.accentColor)
+                    .frame(width: 24, height: 24)
+                    .background(Color.accentColor.opacity(0.15))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(headline)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    if title?.isEmpty == false && !content.isEmpty {
+                        Text(content)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                if extraCount > 0 {
+                    Text("+\(extraCount)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func categoryChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.14))
+                .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .padding(.horizontal, 15)
+                .frame(minHeight: 34)
+                .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
                 .foregroundColor(isSelected ? .white : .primary)
+                .overlay(
+                    Capsule()
+                        .stroke(isSelected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 0.75)
+                )
                 .clipShape(Capsule())
+                .shadow(color: isSelected ? Color.accentColor.opacity(0.26) : .clear, radius: 6, y: 2)
         }
+        .buttonStyle(.plain)
     }
 
     private func chartCard(_ chart: ChartMetaDto) -> some View {
         let hexColors = (chart.accentGradient ?? chart.gradient ?? []).compactMap { Color(hex: $0) }
+        let borderColor = hexColors.first?.opacity(0.28) ?? Color.primary.opacity(0.09)
+        let previews = Array((chart.previewTracks ?? []).prefix(3))
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                ArtworkImage(urlString: chart.cover, size: 56, cornerRadius: 10)
+                ArtworkImage(urlString: chart.cover, size: 54, cornerRadius: 10)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+                    )
                 VStack(alignment: .leading, spacing: 3) {
                     Text(chart.title)
-                        .font(.headline)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundColor(.primary)
                         .lineLimit(1)
                     if let sub = chart.subtitle ?? chart.platformLabel, !sub.isEmpty {
                         Text(sub)
@@ -560,14 +663,24 @@ struct DiscoverView: View {
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                     }
-                    if let badge = chart.badge, !badge.isEmpty {
-                        QualityBadge(text: badge)
+                    HStack(spacing: 5) {
+                        if let badge = chart.badge, !badge.isEmpty {
+                            QualityBadge(text: badge)
+                        } else if let plat = chart.platform, !plat.isEmpty {
+                            PlatformBadge(platform: plat)
+                        }
                     }
                 }
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary.opacity(0.7))
             }
-            if let previews = chart.previewTracks, !previews.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(previews.prefix(3).enumerated()), id: \.offset) { idx, item in
+
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(0..<3, id: \.self) { idx in
+                    if idx < previews.count {
+                        let item = previews[idx]
                         HStack(spacing: 6) {
                             Text("\(idx + 1)")
                                 .font(.caption2.bold().monospacedDigit())
@@ -578,63 +691,267 @@ struct DiscoverView: View {
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                         }
+                    } else {
+                        Text(" ")
+                            .font(.caption2)
                     }
                 }
             }
         }
         .padding(12)
-        .frame(width: 232, alignment: .leading)
+        .frame(width: 248, minHeight: 142, alignment: .topLeading)
         .background {
             ZStack {
                 Color(.secondarySystemBackground)
                 if hexColors.count >= 2 {
                     LinearGradient(
-                        colors: hexColors.map { $0.opacity(0.16) },
+                        colors: hexColors.map { $0.opacity(0.18) },
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 }
             }
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(borderColor, lineWidth: 0.75)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
     }
 
     private func playlistGridCard(_ pl: CuratedPlaylistDto) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomTrailing) {
+        VStack(alignment: .leading, spacing: 7) {
+            ZStack(alignment: .bottom) {
                 Color.clear
                     .aspectRatio(1, contentMode: .fit)
                     .overlay {
-                        FlexibleArtworkImage(urlString: pl.cover, targetSize: 180, cornerRadius: 10)
+                        FlexibleArtworkImage(urlString: pl.cover, targetSize: 180, cornerRadius: 12)
                     }
-                if let playCount = pl.playCount, !playCount.isEmpty {
-                    Label(playCount, systemImage: "headphones")
+
+                LinearGradient(
+                    colors: [Color.clear, Color.clear, Color.black.opacity(0.68)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .allowsHitTesting(false)
+
+                HStack(spacing: 4) {
+                    Text(MusicPlatform.label(for: pl.platform))
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(.white.opacity(0.95))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.55))
+                        .background(Color.black.opacity(0.42))
                         .clipShape(Capsule())
-                        .padding(6)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                if let playCount = pl.playCount, !playCount.isEmpty {
+                    HStack(spacing: 3) {
+                        Image(systemName: "headphones")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(playCount)
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.48))
+                    .clipShape(Capsule())
+                    .fixedSize()
                 }
+                }
+                .padding(7)
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
 
             Text(pl.title)
-                .font(.subheadline.weight(.medium))
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.primary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
-                .frame(minHeight: 36, alignment: .topLeading)
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
 
-            HStack(spacing: 4) {
-                PlatformBadge(platform: pl.platform)
+            HStack(spacing: 5) {
                 if let count = pl.trackCount {
                     Text(L10n.t("\(count)首", "\(count)曲"))
-                        .font(.caption2)
+                        .font(.caption2.weight(.medium))
                         .foregroundColor(.secondary)
+                }
+                if let creator = pl.creator, !creator.isEmpty {
+                    Text("· \(creator)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary.opacity(0.85))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct DiscoverDetailHeroHeader: View {
+    let coverURL: String?
+    var isCircular: Bool = false
+    let title: String
+    var subtitle: String? = nil
+    var platform: String? = nil
+    var badge: String? = nil
+    var metaText: String? = nil
+    var gradientColors: [Color] = []
+    let trackCount: Int
+    let onPlayAll: () -> Void
+    var onShuffle: (() -> Void)? = nil
+    var secondaryButtonTitle: String? = nil
+    var secondaryButtonIcon: String? = nil
+    var secondaryButtonActive: Bool = false
+    var secondaryButtonBusy: Bool = false
+    var onSecondaryAction: (() -> Void)? = nil
+
+    private var backdropColors: [Color] {
+        if gradientColors.count >= 2 {
+            return gradientColors.map { $0.opacity(0.28) } + [Color(.systemBackground)]
+        }
+        return [Color.accentColor.opacity(0.24), Color.purple.opacity(0.10), Color(.systemBackground)]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 14) {
+                ArtworkImage(
+                    urlString: coverURL,
+                    size: isCircular ? 84 : 96,
+                    cornerRadius: isCircular ? 42 : 14
+                )
+                .overlay(
+                    Group {
+                        if isCircular {
+                            Circle().stroke(Color.white.opacity(0.16), lineWidth: 0.75)
+                        } else {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+                        }
+                    }
+                )
+                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title)
+                        .font(.title3.bold())
+                        .foregroundColor(.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let subtitle = subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                    }
+
+                    HStack(spacing: 6) {
+                        if let platform = platform, !platform.isEmpty {
+                            PlatformBadge(platform: platform)
+                        }
+                        if let badge = badge, !badge.isEmpty {
+                            QualityBadge(text: badge)
+                        }
+                        if let metaText = metaText, !metaText.isEmpty {
+                            Text(metaText)
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            if trackCount > 0 {
+                HStack(spacing: 10) {
+                    Button(action: onPlayAll) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "play.fill")
+                                .font(.subheadline.weight(.bold))
+                            Text(L10n.t("播放全部 (\(trackCount) 首)", "すべて再生 (\(trackCount) 曲)"))
+                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.accentColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: Color.accentColor.opacity(0.32), radius: 8, y: 3)
+                    }
+                    .buttonStyle(.plain)
+
+                    if let onSecondaryAction = onSecondaryAction,
+                       let icon = secondaryButtonIcon {
+                        Button(action: onSecondaryAction) {
+                            HStack(spacing: 5) {
+                                if secondaryButtonBusy {
+                                    ProgressView()
+                                        .scaleEffect(0.8)
+                                } else {
+                                    Image(systemName: icon)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundColor(secondaryButtonActive ? .red : .primary)
+                                }
+                                if let secTitle = secondaryButtonTitle, !secTitle.isEmpty {
+                                    Text(secTitle)
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, secondaryButtonTitle == nil ? 0 : 14)
+                            .frame(minWidth: 46, minHeight: 44)
+                            .background(Color(.secondarySystemBackground))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(secondaryButtonBusy)
+                    } else if let onShuffle = onShuffle {
+                        Button(action: onShuffle) {
+                            Image(systemName: "shuffle")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .frame(width: 46, height: 44)
+                                .background(Color(.secondarySystemBackground))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(Color.primary.opacity(0.10), lineWidth: 0.75)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: backdropColors,
+                startPoint: .topLeading,
+                endPoint: .bottom
+            )
+        )
     }
 }
 
@@ -647,18 +964,32 @@ struct ChartDetailView: View {
 
     var body: some View {
         let rows = makeDiscoverIndexedTracks(tracks)
+        let hexColors = (chart.accentGradient ?? chart.gradient ?? []).compactMap { Color(hex: $0) }
         List {
-            if !tracks.isEmpty {
-                Button {
+            DiscoverDetailHeroHeader(
+                coverURL: chart.cover,
+                title: chart.title,
+                subtitle: chart.subtitle ?? chart.platformLabel,
+                platform: chart.platform,
+                badge: chart.badge,
+                metaText: tracks.isEmpty ? nil : L10n.t("\(tracks.count) 首歌曲", "\(tracks.count) 曲"),
+                gradientColors: hexColors,
+                trackCount: tracks.count,
+                onPlayAll: {
                     if let first = tracks.first {
                         AudioPlayerManager.shared.play(track: first, in: tracks)
                     }
-                } label: {
-                    Label(L10n.t("播放全部 (\(tracks.count) 首)", "すべて再生 (\(tracks.count) 曲)"), systemImage: "play.circle.fill")
-                        .font(.headline)
-                        .foregroundColor(.accentColor)
+                },
+                onShuffle: {
+                    let shuffled = tracks.shuffled()
+                    if let first = shuffled.first {
+                        AudioPlayerManager.shared.play(track: first, in: shuffled)
+                    }
                 }
-            }
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
 
             ForEach(rows) { item in
                 TrackRowView(
@@ -672,17 +1003,18 @@ struct ChartDetailView: View {
         .listStyle(.plain)
         .miniPlayerBottomInset()
         .navigationTitle(chart.title)
+        .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if isLoading && tracks.isEmpty {
                 ProgressView(L10n.t("加载榜单...", "チャートを読み込み中..."))
             } else if let errorMessage = errorMessage, tracks.isEmpty {
-                VStack(spacing: 10) {
-                    Text(errorMessage).foregroundColor(.secondary)
-                    Button(L10n.t("重试", "再試行")) {
-                        Task { await load() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
+                EmptyStateView(
+                    systemImage: "exclamationmark.triangle",
+                    title: L10n.t("榜单加载失败", "チャートを読み込めません"),
+                    subtitle: errorMessage,
+                    actionTitle: L10n.t("重试", "再試行"),
+                    action: { Task { await load() } }
+                )
             }
         }
         .sheet(item: $sheetTrack) { t in
@@ -729,25 +1061,45 @@ struct RemotePlaylistDetailView: View {
 
     var body: some View {
         let rows = makeDiscoverIndexedTracks(tracks)
+        let resolvedTitle = displayTitle.isEmpty ? title : displayTitle
         List {
-            if let collectMessage = collectMessage, !collectMessage.isEmpty {
-                Section {
-                    Text(collectMessage)
-                        .font(.footnote)
-                        .foregroundColor(.accentColor)
-                }
-            }
-
-            if !tracks.isEmpty {
-                Button {
+            DiscoverDetailHeroHeader(
+                coverURL: cover,
+                title: resolvedTitle,
+                platform: platform,
+                metaText: tracks.isEmpty ? nil : L10n.t("共 \(tracks.count) 首无损曲目", "全 \(tracks.count) 曲"),
+                trackCount: tracks.count,
+                onPlayAll: {
                     if let first = tracks.first {
                         AudioPlayerManager.shared.play(track: first, in: tracks)
                     }
-                } label: {
-                    Label(L10n.t("播放全部 (\(tracks.count) 首)", "すべて再生 (\(tracks.count) 曲)"), systemImage: "play.circle.fill")
-                        .font(.headline)
+                },
+                secondaryButtonIcon: isCollected ? "heart.fill" : "heart",
+                secondaryButtonActive: isCollected,
+                secondaryButtonBusy: isTogglingCollect,
+                onSecondaryAction: { toggleCollect() }
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+
+            if let collectMessage = collectMessage, !collectMessage.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: isCollected ? "checkmark.circle.fill" : "info.circle.fill")
+                        .font(.caption)
                         .foregroundColor(.accentColor)
+                    Text(collectMessage)
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.accentColor)
+                    Spacer()
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
 
             ForEach(rows) { item in
@@ -761,7 +1113,8 @@ struct RemotePlaylistDetailView: View {
         }
         .listStyle(.plain)
         .miniPlayerBottomInset()
-        .navigationTitle(displayTitle.isEmpty ? title : displayTitle)
+        .navigationTitle(resolvedTitle)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
@@ -781,13 +1134,13 @@ struct RemotePlaylistDetailView: View {
             if isLoading && tracks.isEmpty {
                 ProgressView(L10n.t("加载歌单...", "プレイリストを読み込み中..."))
             } else if let errorMessage = errorMessage, tracks.isEmpty {
-                VStack(spacing: 10) {
-                    Text(errorMessage).foregroundColor(.secondary)
-                    Button(L10n.t("重试", "再試行")) {
-                        Task { await loadPlaylist() }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
+                EmptyStateView(
+                    systemImage: "exclamationmark.triangle",
+                    title: L10n.t("歌单加载失败", "プレイリストを読み込めません"),
+                    subtitle: errorMessage,
+                    actionTitle: L10n.t("重试", "再試行"),
+                    action: { Task { await loadPlaylist() } }
+                )
             }
         }
         .sheet(item: $sheetTrack) { t in
@@ -858,19 +1211,34 @@ struct HotArtistsView: View {
         List {
             if !areas.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
+                    HStack(spacing: 8) {
                         ForEach(areas) { area in
-                            Button(area.label) {
+                            let isSelected = selectedArea == area.key
+                            Button {
                                 guard selectedArea != area.key else { return }
                                 selectedArea = area.key
                                 startLoad()
+                            } label: {
+                                Text(area.label)
+                                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 32)
+                                    .background(isSelected ? Color.accentColor : Color(.secondarySystemBackground))
+                                    .foregroundColor(isSelected ? .white : .primary)
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(isSelected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 0.75)
+                                    )
+                                    .clipShape(Capsule())
                             }
-                            .buttonStyle(.bordered)
-                            .tint(selectedArea == area.key ? .accentColor : .secondary)
+                            .buttonStyle(.plain)
                         }
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 16)
                 }
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
             }
 
             ForEach(artistItems) { item in
@@ -880,15 +1248,21 @@ struct HotArtistsView: View {
                 } label: {
                     HStack(spacing: 12) {
                         ArtworkImage(urlString: artist.avatar, size: 48, cornerRadius: 24)
-                        VStack(alignment: .leading, spacing: 2) {
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                            )
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(artist.name)
                                 .font(.body.weight(.medium))
                             PlatformBadge(platform: artist.platform)
                         }
                     }
+                    .padding(.vertical, 2)
                 }
             }
         }
+        .listStyle(.plain)
         .miniPlayerBottomInset()
         .navigationTitle(L10n.t("热门歌手", "人気アーティスト"))
         .overlay {
@@ -942,35 +1316,31 @@ struct ArtistDetailView: View {
 
     var body: some View {
         let rows = makeDiscoverIndexedTracks(tracks)
+        let info = detailArtist ?? artist
         List {
-            if let info = detailArtist ?? Optional(artist) {
-                HStack(spacing: 14) {
-                    ArtworkImage(urlString: info.avatar, size: 70, cornerRadius: 35)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(info.name)
-                            .font(.title3.bold())
-                        if let desc = info.description, !desc.isEmpty {
-                            Text(desc)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(3)
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
-            }
-
-            if !tracks.isEmpty {
-                Button {
+            DiscoverDetailHeroHeader(
+                coverURL: info.avatar,
+                isCircular: true,
+                title: info.name,
+                subtitle: info.description,
+                platform: info.platform,
+                metaText: tracks.isEmpty ? nil : L10n.t("\(tracks.count) 首热门", "人気 \(tracks.count) 曲"),
+                trackCount: tracks.count,
+                onPlayAll: {
                     if let first = tracks.first {
                         AudioPlayerManager.shared.play(track: first, in: tracks)
                     }
-                } label: {
-                    Label(L10n.t("播放全部 (\(tracks.count) 首)", "すべて再生 (\(tracks.count) 曲)"), systemImage: "play.circle.fill")
-                        .font(.headline)
-                        .foregroundColor(.accentColor)
+                },
+                onShuffle: {
+                    let shuffled = tracks.shuffled()
+                    if let first = shuffled.first {
+                        AudioPlayerManager.shared.play(track: first, in: shuffled)
+                    }
                 }
-            }
+            )
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
 
             ForEach(rows) { item in
                 TrackRowView(
@@ -984,6 +1354,7 @@ struct ArtistDetailView: View {
         .listStyle(.plain)
         .miniPlayerBottomInset()
         .navigationTitle(artist.name)
+        .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if isLoading && tracks.isEmpty {
                 ProgressView()
@@ -1022,34 +1393,28 @@ struct AlbumDetailView: View {
         List {
             if let detail = detail {
                 let rows = makeDiscoverIndexedTracks(detail.tracks)
-                HStack(spacing: 14) {
-                    ArtworkImage(urlString: detail.cover, size: 80, cornerRadius: 10)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(detail.title ?? fallbackTitle)
-                            .font(.headline)
-                        Text(detail.artist ?? "")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                        if let pub = detail.publishTime, !pub.isEmpty {
-                            Text(pub)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
-
-                if !detail.tracks.isEmpty {
-                    Button {
+                DiscoverDetailHeroHeader(
+                    coverURL: detail.cover,
+                    title: detail.title ?? fallbackTitle,
+                    subtitle: detail.artist,
+                    platform: detail.platform ?? platform,
+                    metaText: detail.publishTime,
+                    trackCount: detail.tracks.count,
+                    onPlayAll: {
                         if let first = detail.tracks.first {
                             AudioPlayerManager.shared.play(track: first, in: detail.tracks)
                         }
-                    } label: {
-                        Label(L10n.t("播放全部 (\(detail.tracks.count) 首)", "すべて再生 (\(detail.tracks.count) 曲)"), systemImage: "play.circle.fill")
-                            .font(.headline)
-                            .foregroundColor(.accentColor)
+                    },
+                    onShuffle: {
+                        let shuffled = detail.tracks.shuffled()
+                        if let first = shuffled.first {
+                            AudioPlayerManager.shared.play(track: first, in: shuffled)
+                        }
                     }
-                }
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
 
                 ForEach(rows) { item in
                     TrackRowView(
@@ -1064,6 +1429,7 @@ struct AlbumDetailView: View {
         .listStyle(.plain)
         .miniPlayerBottomInset()
         .navigationTitle(detail?.title ?? fallbackTitle)
+        .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if isLoading && detail == nil {
                 ProgressView()
