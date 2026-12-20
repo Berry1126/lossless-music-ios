@@ -15,6 +15,39 @@ private final class WebAuthPresentationProvider: NSObject, ASWebAuthenticationPr
     }
 }
 
+@MainActor
+private final class WebAuthSessionCoordinator {
+    static let shared = WebAuthSessionCoordinator()
+
+    private var activeSession: ASWebAuthenticationSession?
+
+    func cancel() {
+        activeSession?.cancel()
+        activeSession = nil
+    }
+
+    func start(
+        url: URL,
+        callbackURLScheme: String,
+        completion: @escaping @MainActor (URL?, Error?) -> Void
+    ) {
+        cancel()
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackURLScheme) { [weak self] callbackURL, error in
+            Task { @MainActor in
+                self?.activeSession = nil
+                completion(callbackURL, error)
+            }
+        }
+        session.presentationContextProvider = WebAuthPresentationProvider.shared
+        session.prefersEphemeralWebBrowserSession = false
+        activeSession = session
+        if !session.start() {
+            activeSession = nil
+            completion(nil, ASWebAuthenticationSessionError(.presentationContextInvalid))
+        }
+    }
+}
+
 struct AuthSheetView: View {
     @EnvironmentObject private var auth: AuthStore
     @Environment(\.dismiss) private var dismiss
@@ -62,12 +95,14 @@ struct AuthSheetView: View {
                     } label: {
                         Label(L10n.t("使用 LinuxDo 登录", "LinuxDo でログイン"), systemImage: "globe")
                     }
+                    .disabled(isSubmitting)
 
                     Button {
                         startOAuth(provider: "github")
                     } label: {
                         Label(L10n.t("使用 GitHub 登录", "GitHub でログイン"), systemImage: "chevron.left.forwardslash.chevron.right")
                     }
+                    .disabled(isSubmitting)
                 }
 
                 if let errorMessage = errorMessage {
@@ -82,27 +117,37 @@ struct AuthSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.t("关闭", "閉じる")) { dismiss() }
+                    Button(L10n.t("关闭", "閉じる")) {
+                        WebAuthSessionCoordinator.shared.cancel()
+                        dismiss()
+                    }
                 }
             }
         }
     }
 
     private func submitLocal() {
+        let trimmedAccount = account.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedNickname = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedInvite = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentPassword = password
+        let registerMode = isRegisterMode
+        guard !isSubmitting, !trimmedAccount.isEmpty, !currentPassword.isEmpty else { return }
+
         isSubmitting = true
         errorMessage = nil
         Task {
             defer { isSubmitting = false }
             do {
-                if isRegisterMode {
+                if registerMode {
                     try await auth.register(
-                        account: account,
-                        password: password,
-                        inviteCode: inviteCode.isEmpty ? nil : inviteCode,
-                        nickname: nickname.isEmpty ? nil : nickname
+                        account: trimmedAccount,
+                        password: currentPassword,
+                        inviteCode: trimmedInvite.isEmpty ? nil : trimmedInvite,
+                        nickname: trimmedNickname.isEmpty ? nil : trimmedNickname
                     )
                 } else {
-                    try await auth.login(account: account, password: password)
+                    try await auth.login(account: trimmedAccount, password: currentPassword)
                 }
                 dismiss()
             } catch {
@@ -112,19 +157,24 @@ struct AuthSheetView: View {
     }
 
     private func startOAuth(provider: String) {
+        guard !isSubmitting else { return }
+        errorMessage = nil
         Task {
-            guard let url = await auth.oauthLoginURL(provider: provider) else { return }
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "dlmusic") { callbackURL, error in
+            guard let url = await auth.oauthLoginURL(provider: provider) else {
+                errorMessage = L10n.t("无法获取 OAuth 登录地址", "OAuth ログインURLを取得できませんでした")
+                return
+            }
+            WebAuthSessionCoordinator.shared.start(url: url, callbackURLScheme: "dlmusic") { callbackURL, error in
                 if let error = error {
-                    Task { @MainActor in
-                        if (error as NSError).code != ASWebAuthenticationSessionError.canceledLogin.rawValue {
-                            self.errorMessage = error.localizedDescription
-                        }
+                    if (error as NSError).code != ASWebAuthenticationSessionError.canceledLogin.rawValue {
+                        self.errorMessage = error.localizedDescription
                     }
                     return
                 }
                 guard let callbackURL = callbackURL else { return }
+                isSubmitting = true
                 Task { @MainActor in
+                    defer { isSubmitting = false }
                     let ok = await auth.handleOAuthCallback(url: callbackURL)
                     if ok {
                         dismiss()
@@ -133,9 +183,6 @@ struct AuthSheetView: View {
                     }
                 }
             }
-            session.presentationContextProvider = WebAuthPresentationProvider.shared
-            session.prefersEphemeralWebBrowserSession = false
-            session.start()
         }
     }
 }

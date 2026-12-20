@@ -36,16 +36,36 @@ actor APIClient {
 
     private struct CachedEntry {
         let data: Data
+        let byteCount: Int
         let expiresAt: TimeInterval
+        var lastAccessedAt: TimeInterval
+    }
+
+    private struct InFlightTokenEntry {
+        let id: UUID
+        let isForceRefresh: Bool
+        let task: Task<String, Error>
     }
 
     private let session: URLSession
     private var cachedTokens: [String: String] = [:]
-    private var inFlightTokenTask: Task<String, Error>?
+    private var inFlightTokenTasks: [String: InFlightTokenEntry] = [:]
     private var responseCache: [String: CachedEntry] = [:]
+    private var responseCacheBytes: Int = 0
+    private var cacheGeneration: UInt64 = 0
     private let maxResponseCacheEntries = 120
+    private let maxResponseCacheBytes = 8 * 1024 * 1024
+    private let maxSingleCacheEntryBytes = 2 * 1024 * 1024
     private let baseURLKey = "dlmusic.baseURL"
+    private var cachedBaseURL: String?
+    private var cachedHost: String?
+    private static let snapshotFileNames = ["discover_home_default.json", "hot_artists_default.json"]
     private static let snapshotIOQueue = DispatchQueue(label: "com.dlmusic.lossless.apisnapshot.io", qos: .utility)
+    private static let urlPathSegmentAllowed: CharacterSet = {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#;&=+%")
+        return allowed
+    }()
 
     private static let snapshotDirectory: URL = {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -77,6 +97,20 @@ actor APIClient {
         snapshotIOQueue.async {
             try? data.write(to: dest, options: .atomic)
         }
+    }
+
+    private static func removeDiskSnapshots() {
+        let dir = snapshotDirectory
+        let files = snapshotFileNames
+        snapshotIOQueue.async {
+            for name in files {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+            }
+        }
+    }
+
+    private func encodePathSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: Self.urlPathSegmentAllowed) ?? value
     }
 
     private static let unsignedPaths: Set<String> = [
@@ -115,20 +149,40 @@ actor APIClient {
     }
 
     func currentBaseURL() -> String {
-        let saved = UserDefaults.standard.string(forKey: baseURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if saved.isEmpty {
-            return RequestSigner.defaultBaseURL
+        if let cachedBaseURL = cachedBaseURL {
+            return cachedBaseURL
         }
-        return normalizeBaseURL(saved)
+        let saved = UserDefaults.standard.string(forKey: baseURLKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolved = saved.isEmpty ? RequestSigner.defaultBaseURL : normalizeBaseURL(saved)
+        cachedBaseURL = resolved
+        cachedHost = URL(string: resolved)?.host ?? RequestSigner.defaultHost
+        return resolved
     }
 
     func currentHost() -> String {
-        URL(string: currentBaseURL())?.host ?? RequestSigner.defaultHost
+        if let cachedHost = cachedHost {
+            return cachedHost
+        }
+        let resolved = currentBaseURL()
+        let host = URL(string: resolved)?.host ?? RequestSigner.defaultHost
+        cachedHost = host
+        return host
     }
 
     func setBaseURL(_ newValue: String) {
+        let previous = cachedBaseURL ?? currentBaseURL()
         let normalized = normalizeBaseURL(newValue)
         UserDefaults.standard.set(normalized, forKey: baseURLKey)
+        cachedBaseURL = normalized
+        cachedHost = URL(string: normalized)?.host ?? RequestSigner.defaultHost
+        if normalized != previous {
+            for entry in inFlightTokenTasks.values {
+                entry.task.cancel()
+            }
+            inFlightTokenTasks.removeAll()
+            cachedTokens.removeAll()
+            invalidateAllCaches(clearSnapshots: true)
+        }
     }
 
     private func normalizeBaseURL(_ raw: String) -> String {
@@ -146,6 +200,7 @@ actor APIClient {
     }
 
     func getClientToken(forceRefresh: Bool = false) async throws -> String {
+        let base = currentBaseURL()
         let host = currentHost()
         if !forceRefresh {
             if let mem = cachedTokens[host], !mem.isEmpty {
@@ -157,11 +212,15 @@ actor APIClient {
             }
         }
 
-        if let existingTask = inFlightTokenTask, !forceRefresh {
-            return try await existingTask.value
+        let tokenKey = "\(base)|\(host)"
+        if let existing = inFlightTokenTasks[tokenKey],
+           (!forceRefresh || existing.isForceRefresh) {
+            return try await existing.task.value
         }
 
-        let base = currentBaseURL()
+        let gen = cacheGeneration
+        let taskId = UUID()
+        let sessionRef = session
         let task = Task<String, Error> {
             let urlString = base + "/api/token"
             guard let url = URL(string: urlString) else {
@@ -173,7 +232,7 @@ actor APIClient {
             request.setValue(RequestSigner.appClient, forHTTPHeaderField: "X-App-Client")
             request.setValue("\(RequestSigner.appVersionCode)", forHTTPHeaderField: "X-App-Version-Code")
 
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await sessionRef.data(for: request)
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw APIError.invalidResponse
             }
@@ -198,15 +257,21 @@ actor APIClient {
             throw APIError.server(L10n.t("未能从 /api/token 获取有效凭证", "/api/token から有効なトークンを取得できませんでした"))
         }
 
-        inFlightTokenTask = task
+        inFlightTokenTasks[tokenKey] = InFlightTokenEntry(id: taskId, isForceRefresh: forceRefresh, task: task)
         do {
             let token = try await task.value
-            inFlightTokenTask = nil
-            cachedTokens[host] = token
-            CookieStore.shared.saveClientToken(token, for: host)
+            if inFlightTokenTasks[tokenKey]?.id == taskId {
+                inFlightTokenTasks.removeValue(forKey: tokenKey)
+            }
+            if gen == cacheGeneration {
+                cachedTokens[host] = token
+                CookieStore.shared.saveClientToken(token, for: host)
+            }
             return token
         } catch {
-            inFlightTokenTask = nil
+            if inFlightTokenTasks[tokenKey]?.id == taskId {
+                inFlightTokenTasks.removeValue(forKey: tokenKey)
+            }
             throw error
         }
     }
@@ -322,14 +387,22 @@ actor APIClient {
         }
         if let kicked = headerValue("X-Auth-Kicked", in: httpResponse), !kicked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             CookieStore.shared.clearCookies(for: host)
+            cachedTokens.removeValue(forKey: host)
+            invalidateAllCaches(clearSnapshots: true)
             let msg = Self.extractErrorMessageStatic(from: data) ?? L10n.t("检测到账号在多地异地并发，已强制下线，请重新登录", "複数端末での同時ログインが検出されたためログアウトされました。再ログインしてください")
-            NotificationCenter.default.post(name: .dlAuthInvalidated, object: nil, userInfo: ["message": msg, "kicked": true])
+            Task { @MainActor in
+                NotificationCenter.default.post(name: .dlAuthInvalidated, object: nil, userInfo: ["message": msg, "kicked": true])
+            }
             return
         }
         if httpResponse.statusCode == 401 && !Self.authExcluded401Paths.contains(path) {
             CookieStore.shared.clearCookies(for: host)
+            cachedTokens.removeValue(forKey: host)
+            invalidateAllCaches(clearSnapshots: true)
             let msg = Self.extractErrorMessageStatic(from: data) ?? L10n.t("登录状态已失效，请重新登录", "ログインセッションの有効期限が切れました。再ログインしてください")
-            NotificationCenter.default.post(name: .dlAuthInvalidated, object: nil, userInfo: ["message": msg, "kicked": false])
+            Task { @MainActor in
+                NotificationCenter.default.post(name: .dlAuthInvalidated, object: nil, userInfo: ["message": msg, "kicked": false])
+            }
         }
     }
 
@@ -349,11 +422,14 @@ actor APIClient {
         }
         let msg = extractErrorMessageStatic(from: data)
             ?? L10n.t("当前 iOS 版本过低，请更新至最新版本后继续使用。", "現在の iOS バージョンは古いため、最新バージョンへ更新してください。")
-        var info: [String: Any] = ["message": msg]
-        if !updateURL.isEmpty {
-            info["updateUrl"] = updateURL
+        let resolvedURL = updateURL
+        Task { @MainActor in
+            var info: [String: Any] = ["message": msg]
+            if !resolvedURL.isEmpty {
+                info["updateUrl"] = resolvedURL
+            }
+            NotificationCenter.default.post(name: .dlForceUpdateRequired, object: nil, userInfo: info)
         }
-        NotificationCenter.default.post(name: .dlForceUpdateRequired, object: nil, userInfo: info)
     }
 
     nonisolated private static func extractErrorMessageStatic(from data: Data) -> String? {
@@ -372,32 +448,98 @@ actor APIClient {
     }
 
     private func cachedData(for key: String) -> Data? {
-        let now = Date().timeIntervalSinceReferenceDate
-        guard let entry = responseCache[key] else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard var entry = responseCache[key] else { return nil }
         if entry.expiresAt > now {
+            entry.lastAccessedAt = now
+            responseCache[key] = entry
             return entry.data
         }
         responseCache.removeValue(forKey: key)
+        responseCacheBytes = max(0, responseCacheBytes - entry.byteCount)
         return nil
     }
 
     private func storeCachedData(_ data: Data, for key: String, ttl: TimeInterval) {
-        let now = Date().timeIntervalSinceReferenceDate
-        if responseCache.count >= maxResponseCacheEntries {
-            responseCache = responseCache.filter { $0.value.expiresAt > now }
-            if responseCache.count >= maxResponseCacheEntries {
-                let oldestKeys = responseCache.sorted { $0.value.expiresAt < $1.value.expiresAt }.prefix(24).map { $0.key }
-                for k in oldestKeys {
+        guard ttl > 0, data.count <= maxSingleCacheEntryBytes else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let existing = responseCache.removeValue(forKey: key) {
+            responseCacheBytes = max(0, responseCacheBytes - existing.byteCount)
+        }
+        if responseCache.count >= maxResponseCacheEntries || responseCacheBytes + data.count > maxResponseCacheBytes {
+            var remaining: [String: CachedEntry] = [:]
+            var bytes = 0
+            remaining.reserveCapacity(responseCache.count)
+            for (k, v) in responseCache where v.expiresAt > now {
+                remaining[k] = v
+                bytes += v.byteCount
+            }
+            responseCache = remaining
+            responseCacheBytes = bytes
+
+            if responseCache.count >= maxResponseCacheEntries || responseCacheBytes + data.count > maxResponseCacheBytes {
+                let ordered = responseCache.sorted { $0.value.lastAccessedAt < $1.value.lastAccessedAt }
+                for (k, v) in ordered {
+                    if responseCache.count < maxResponseCacheEntries && responseCacheBytes + data.count <= maxResponseCacheBytes {
+                        break
+                    }
                     responseCache.removeValue(forKey: k)
+                    responseCacheBytes = max(0, responseCacheBytes - v.byteCount)
                 }
             }
         }
-        responseCache[key] = CachedEntry(data: data, expiresAt: now + ttl)
+        let entry = CachedEntry(data: data, byteCount: data.count, expiresAt: now + ttl, lastAccessedAt: now)
+        responseCache[key] = entry
+        responseCacheBytes += data.count
+    }
+
+    func clearResponseCache() {
+        invalidateAllCaches(clearSnapshots: false)
+    }
+
+    func clearDiskSnapshots() {
+        Self.removeDiskSnapshots()
+    }
+
+    private func invalidateAllCaches(clearSnapshots: Bool) {
+        cacheGeneration &+= 1
+        responseCache.removeAll()
+        responseCacheBytes = 0
+        if clearSnapshots {
+            Self.removeDiskSnapshots()
+        }
+    }
+
+    private func invalidateCaches(prefixes: [String], clearSnapshots: Bool = false) {
+        guard !prefixes.isEmpty else {
+            if clearSnapshots { Self.removeDiskSnapshots() }
+            return
+        }
+        let keysToRemove = responseCache.keys.filter { key in
+            let withoutHost: Substring
+            if let pipeIdx = key.firstIndex(of: "|") {
+                withoutHost = key[key.index(after: pipeIdx)...]
+            } else {
+                withoutHost = key[...]
+            }
+            return prefixes.contains { prefix in
+                withoutHost.hasPrefix(prefix) || key.hasPrefix(prefix)
+            }
+        }
+        for key in keysToRemove {
+            if let removed = responseCache.removeValue(forKey: key) {
+                responseCacheBytes = max(0, responseCacheBytes - removed.byteCount)
+            }
+        }
+        if clearSnapshots {
+            cacheGeneration &+= 1
+            Self.removeDiskSnapshots()
+        }
     }
 
     func invalidateResolvedMusic(platform: String, songId: String, quality: String) {
         let prefix = "resolve|\(platform.lowercased())|\(songId)|\(quality.lowercased())|"
-        responseCache = responseCache.filter { !$0.key.hasPrefix(prefix) }
+        invalidateCaches(prefixes: [prefix])
     }
 
     nonisolated private static func decodeResponse<T: Decodable>(data: Data, statusCode: Int) throws -> T {
@@ -466,13 +608,15 @@ actor APIClient {
         forceRefresh: Bool = false,
         snapshotFile: String? = nil
     ) async throws -> T {
-        if !forceRefresh, let cached = cachedData(for: cacheKey) {
+        let scopedKey = "\(currentHost())|\(cacheKey)"
+        if !forceRefresh, let cached = cachedData(for: scopedKey) {
             return try await decodeOffActorIfNeeded(data: cached, statusCode: 200)
         }
+        let gen = cacheGeneration
         let (data, httpResponse) = try await rawRequest(method: method, path: path, queryItems: queryItems, bodyData: body)
         let decoded: T = try await decodeOffActorIfNeeded(data: data, statusCode: httpResponse.statusCode)
-        if (200...299).contains(httpResponse.statusCode) {
-            storeCachedData(data, for: cacheKey, ttl: ttl)
+        if (200...299).contains(httpResponse.statusCode) && gen == cacheGeneration {
+            storeCachedData(data, for: scopedKey, ttl: ttl)
             if let snapshotFile = snapshotFile {
                 Self.saveSnapshot(data: data, fileName: snapshotFile)
             }
@@ -507,25 +651,39 @@ actor APIClient {
     }
 
     func login(account: String, password: String) async throws -> AuthLoginData {
-        try await requestEncodable(method: "POST", path: "/api/auth/login", body: LocalLoginRequest(account: account, password: password))
+        let res: AuthLoginData = try await requestEncodable(method: "POST", path: "/api/auth/login", body: LocalLoginRequest(account: account, password: password))
+        invalidateAllCaches(clearSnapshots: false)
+        return res
     }
 
     func register(account: String, password: String, inviteCode: String?, nickname: String?) async throws -> AuthLoginData {
-        try await requestEncodable(
+        let res: AuthLoginData = try await requestEncodable(
             method: "POST",
             path: "/api/auth/register",
             body: LocalRegisterRequest(account: account, password: password, inviteCode: inviteCode, nickname: nickname)
         )
-    }
-
-    func logout() async throws -> LogoutData {
-        let res: LogoutData = try await request(method: "POST", path: "/api/auth/logout")
-        CookieStore.shared.clearCookies(for: currentHost())
+        invalidateAllCaches(clearSnapshots: false)
         return res
     }
 
+    func logout() async throws -> LogoutData {
+        let host = currentHost()
+        defer {
+            CookieStore.shared.clearCookies(for: host)
+            cachedTokens.removeValue(forKey: host)
+            for entry in inFlightTokenTasks.values {
+                entry.task.cancel()
+            }
+            inFlightTokenTasks.removeAll()
+            invalidateAllCaches(clearSnapshots: true)
+        }
+        return try await request(method: "POST", path: "/api/auth/logout")
+    }
+
     func exchangeOAuth(code: String) async throws -> AuthLoginData {
-        try await requestEncodable(method: "POST", path: "/api/auth/app-exchange", body: AppOAuthExchangeRequest(code: code))
+        let res: AuthLoginData = try await requestEncodable(method: "POST", path: "/api/auth/app-exchange", body: AppOAuthExchangeRequest(code: code))
+        invalidateAllCaches(clearSnapshots: false)
+        return res
     }
 
     func platformStatus() async throws -> PlatformStatusData {
@@ -579,7 +737,7 @@ actor APIClient {
     }
 
     func chartDetail(chartKey: String, limit: Int = 100, offset: Int = 0) async throws -> ChartDetailData {
-        let encoded = chartKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? chartKey
+        let encoded = encodePathSegment(chartKey)
         return try await cachedRequest(
             cacheKey: "chart|\(chartKey)|\(limit)|\(offset)",
             ttl: 180,
@@ -605,8 +763,8 @@ actor APIClient {
     }
 
     func albumDetail(platform: String, albumId: String) async throws -> AlbumDetailData {
-        let p = platform.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? platform
-        let a = albumId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? albumId
+        let p = encodePathSegment(platform)
+        let a = encodePathSegment(albumId)
         return try await cachedRequest(
             cacheKey: "album|\(platform)|\(albumId)",
             ttl: 180,
@@ -800,7 +958,9 @@ actor APIClient {
     }
 
     func toggleFavorite(track: TrackDto) async throws -> FavoriteToggleData {
-        try await requestEncodable(method: "POST", path: "/api/user/favorites/toggle", body: track.toPayload())
+        let res: FavoriteToggleData = try await requestEncodable(method: "POST", path: "/api/user/favorites/toggle", body: track.toPayload())
+        invalidateCaches(prefixes: ["favorites|", "profile|"])
+        return res
     }
 
     func playHistory() async throws -> PlayHistoryListData {
@@ -840,60 +1000,78 @@ actor APIClient {
     }
 
     func createPlaylist(name: String, description: String = "") async throws -> UserPlaylistDto {
-        try await requestEncodable(method: "POST", path: "/api/user/playlists", body: PlaylistCreateRequest(name: name, description: description))
+        let res: UserPlaylistDto = try await requestEncodable(method: "POST", path: "/api/user/playlists", body: PlaylistCreateRequest(name: name, description: description))
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|"])
+        return res
     }
 
     func updatePlaylist(id: String, name: String, description: String = "") async throws -> UserPlaylistDto {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await requestEncodable(method: "PUT", path: "/api/user/playlists/\(encoded)", body: PlaylistUpdateRequest(name: name, description: description))
+        let encoded = encodePathSegment(id)
+        let res: UserPlaylistDto = try await requestEncodable(method: "PUT", path: "/api/user/playlists/\(encoded)", body: PlaylistUpdateRequest(name: name, description: description))
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|"])
+        return res
     }
 
     func deletePlaylist(id: String) async throws -> PlaylistDeleteData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await request(method: "DELETE", path: "/api/user/playlists/\(encoded)")
+        let encoded = encodePathSegment(id)
+        let res: PlaylistDeleteData = try await request(method: "DELETE", path: "/api/user/playlists/\(encoded)")
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|"])
+        return res
     }
 
     func playlistTracks(id: String) async throws -> UserPlaylistDetailData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let encoded = encodePathSegment(id)
         return try await request(method: "GET", path: "/api/user/playlists/\(encoded)/tracks")
     }
 
     func addTracksToPlaylist(id: String, tracks: [TrackDto]) async throws -> PlaylistTracksAddData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let encoded = encodePathSegment(id)
         let payloads = tracks.map { $0.toPayload() }
         let req = PlaylistTracksAddRequest(track: payloads.count == 1 ? payloads.first : nil, tracks: payloads)
-        return try await requestEncodable(method: "POST", path: "/api/user/playlists/\(encoded)/tracks", body: req)
+        let res: PlaylistTracksAddData = try await requestEncodable(method: "POST", path: "/api/user/playlists/\(encoded)/tracks", body: req)
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|"])
+        return res
     }
 
     func removeTrackFromPlaylist(id: String, trackKey: String) async throws -> PlaylistTrackRemoveData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await request(
+        let encoded = encodePathSegment(id)
+        let res: PlaylistTrackRemoveData = try await request(
             method: "DELETE",
             path: "/api/user/playlists/\(encoded)/tracks",
             queryItems: [URLQueryItem(name: "track_key", value: trackKey)]
         )
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|"])
+        return res
     }
 
     func importPlaylist(url: String, name: String? = nil, description: String? = nil) async throws -> PlaylistImportData {
-        try await requestEncodable(method: "POST", path: "/api/user/playlists/import", body: PlaylistImportRequest(url: url, name: name, description: description))
+        let res: PlaylistImportData = try await requestEncodable(method: "POST", path: "/api/user/playlists/import", body: PlaylistImportRequest(url: url, name: name, description: description))
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|"])
+        return res
     }
 
     func toggleCollectPlaylist(_ req: PlaylistToggleCollectRequest) async throws -> PlaylistToggleCollectData {
-        try await requestEncodable(method: "POST", path: "/api/user/playlists/toggle-collect", body: req)
+        let res: PlaylistToggleCollectData = try await requestEncodable(method: "POST", path: "/api/user/playlists/toggle-collect", body: req)
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|", "dpl|"])
+        return res
     }
 
     func syncPlaylist(id: String, url: String? = nil) async throws -> PlaylistSyncData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await requestEncodable(method: "POST", path: "/api/user/playlists/\(encoded)/sync", body: PlaylistSyncRequest(url: url))
+        let encoded = encodePathSegment(id)
+        let res: PlaylistSyncData = try await requestEncodable(method: "POST", path: "/api/user/playlists/\(encoded)/sync", body: PlaylistSyncRequest(url: url))
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "profile|"])
+        return res
     }
 
     func sharePlaylist(id: String, isPublic: Bool) async throws -> PlaylistShareData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await requestEncodable(method: "PUT", path: "/api/user/playlists/\(encoded)/share", body: PlaylistShareRequest(isPublic: isPublic))
+        let encoded = encodePathSegment(id)
+        let res: PlaylistShareData = try await requestEncodable(method: "PUT", path: "/api/user/playlists/\(encoded)/share", body: PlaylistShareRequest(isPublic: isPublic))
+        invalidateCaches(prefixes: ["playlists|", "playlist|"])
+        return res
     }
 
     func startPlaylistHeal(id: String, preferredQuality: String = "sq") async throws -> PlaylistHealStartData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let encoded = encodePathSegment(id)
         return try await requestEncodable(
             method: "POST",
             path: "/api/user/playlists/\(encoded)/heal/start",
@@ -902,17 +1080,19 @@ actor APIClient {
     }
 
     func healProgress(jobId: String) async throws -> PlaylistHealProgressData {
-        let encoded = jobId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobId
+        let encoded = encodePathSegment(jobId)
         return try await request(method: "GET", path: "/api/user/playlists/heal/progress/\(encoded)")
     }
 
     func applyPlaylistHeal(id: String, jobId: String, replacements: [PlaylistHealReplacementDto]) async throws -> PlaylistHealApplyData {
-        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
-        return try await requestEncodable(
+        let encoded = encodePathSegment(id)
+        let res: PlaylistHealApplyData = try await requestEncodable(
             method: "POST",
             path: "/api/user/playlists/\(encoded)/heal/apply",
             body: PlaylistHealApplyRequest(jobId: jobId, replacements: replacements)
         )
+        invalidateCaches(prefixes: ["playlists|", "playlist|", "resolve|"])
+        return res
     }
 
     func userInsights(range: String = "30d") async throws -> UserInsightsData {
@@ -946,11 +1126,13 @@ actor APIClient {
     }
 
     func shareCookie(platform: String, cookie: String, isAnonymous: Bool = false) async throws -> ShareCookieData {
-        try await requestEncodable(
+        let res: ShareCookieData = try await requestEncodable(
             method: "POST",
             path: "/api/community/share-cookie",
             body: ShareCookieRequest(platform: platform, cookie: cookie, isAnonymous: isAnonymous)
         )
+        invalidateCaches(prefixes: ["resolve|", "community|", "discover|"], clearSnapshots: true)
+        return res
     }
 
     func toggleAnonymity(isAnonymous: Bool) async throws -> ToggleAnonymityData {

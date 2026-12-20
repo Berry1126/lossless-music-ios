@@ -37,7 +37,6 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let task = self.session.downloadTask(with: request)
-                holder.task = task
                 self.lock.lock()
                 self.entries[task.taskIdentifier] = Entry(
                     onProgress: onProgress,
@@ -47,10 +46,17 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
                     lastReportTime: 0
                 )
                 self.lock.unlock()
-                task.resume()
+
+                let cancelledBeforeStart = holder.setTaskAndCheckCancelled(task)
+                if cancelledBeforeStart {
+                    task.cancel()
+                    self.finish(taskId: task.taskIdentifier, result: .failure(CancellationError()))
+                } else {
+                    task.resume()
+                }
             }
         } onCancel: {
-            holder.task?.cancel()
+            holder.cancel()
         }
     }
 
@@ -61,13 +67,13 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let now = Date().timeIntervalSinceReferenceDate
+        let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         guard var entry = entries[downloadTask.taskIdentifier] else {
             lock.unlock()
             return
         }
-        guard now - entry.lastReportTime >= 0.25 else {
+        guard entry.lastReportTime == 0 || now - entry.lastReportTime >= 0.25 else {
             lock.unlock()
             return
         }
@@ -94,7 +100,7 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
             )
             return
         }
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".part")
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("dlmusic_dl_" + UUID().uuidString + ".part")
         do {
             try? FileManager.default.removeItem(at: tempURL)
             try FileManager.default.moveItem(at: location, to: tempURL)
@@ -110,6 +116,7 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
             }
             finish(taskId: downloadTask.taskIdentifier, result: .success(tempURL))
         } catch {
+            try? FileManager.default.removeItem(at: tempURL)
             finish(taskId: downloadTask.taskIdentifier, result: .failure(error))
         }
     }
@@ -131,7 +138,25 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
 }
 
 private final class DownloadTaskHolder: @unchecked Sendable {
-    var task: URLSessionDownloadTask?
+    private let lock = NSLock()
+    private var task: URLSessionDownloadTask?
+    private var isCancelled = false
+
+    func setTaskAndCheckCancelled(_ newTask: URLSessionDownloadTask) -> Bool {
+        lock.lock()
+        task = newTask
+        let cancelled = isCancelled
+        lock.unlock()
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        isCancelled = true
+        let current = task
+        lock.unlock()
+        current?.cancel()
+    }
 }
 
 @MainActor
@@ -149,6 +174,11 @@ final class DownloadManager: ObservableObject {
     private let ioQueue = DispatchQueue(label: "com.dlmusic.lossless.downloads.io", qos: .utility)
     private var downloadedByKey: [String: LocalAudioFile] = [:]
     private var activeTasks: [String: Task<Void, Never>] = [:]
+    private var activeTaskIDs: [String: UUID] = [:]
+    private var lastProgressReportTime: [String: TimeInterval] = [:]
+    private var indexLoaded = false
+    private var clearedBeforeIndexLoad = false
+    private var deletedIdsBeforeIndexLoad: Set<String> = []
 
     private init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -168,7 +198,7 @@ final class DownloadManager: ObservableObject {
     func verifiedLocalFile(for track: TrackDto) -> LocalAudioFile? {
         guard let match = localFile(for: track) else { return nil }
         let url = fileURL(for: match)
-        if FileManager.default.fileExists(atPath: url.path) {
+        if Self.isValidLocalAudioFile(at: url) {
             return match
         }
         downloadedFiles.removeAll { $0.id == match.id }
@@ -188,6 +218,9 @@ final class DownloadManager: ObservableObject {
     func startDownload(track: TrackDto, quality: String) {
         let key = track.effectiveTrackKey
         guard activeTasks[key] == nil else { return }
+        let taskId = UUID()
+        activeTaskIDs[key] = taskId
+        lastProgressReportTime[key] = ProcessInfo.processInfo.systemUptime
         activeProgress[key] = 0.01
         activeDownloads[key] = ActiveDownloadInfo(
             id: key,
@@ -202,14 +235,18 @@ final class DownloadManager: ObservableObject {
         let task = Task { [weak self] in
             guard let self = self else { return }
             defer {
-                self.activeProgress.removeValue(forKey: key)
-                self.activeDownloads.removeValue(forKey: key)
-                self.activeTasks.removeValue(forKey: key)
+                if self.activeTaskIDs[key] == taskId {
+                    self.activeProgress.removeValue(forKey: key)
+                    self.activeDownloads.removeValue(forKey: key)
+                    self.activeTasks.removeValue(forKey: key)
+                    self.activeTaskIDs.removeValue(forKey: key)
+                    self.lastProgressReportTime.removeValue(forKey: key)
+                }
             }
             do {
-                try await self.performDownload(track: track, quality: quality)
+                try await self.performDownload(track: track, quality: quality, taskId: taskId)
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled && self.activeTaskIDs[key] == taskId {
                     self.lastError = L10n.t("下载「\(track.title)」失败: \(error.localizedDescription)", "「\(track.title)」のダウンロードに失敗: \(error.localizedDescription)")
                 }
             }
@@ -218,14 +255,19 @@ final class DownloadManager: ObservableObject {
     }
 
     func cancelDownload(trackKey: String) {
-        activeTasks[trackKey]?.cancel()
-        activeTasks.removeValue(forKey: trackKey)
+        let task = activeTasks.removeValue(forKey: trackKey)
+        activeTaskIDs.removeValue(forKey: trackKey)
         activeProgress.removeValue(forKey: trackKey)
         activeDownloads.removeValue(forKey: trackKey)
+        lastProgressReportTime.removeValue(forKey: trackKey)
+        task?.cancel()
     }
 
     func delete(_ file: LocalAudioFile) {
         let url = fileURL(for: file)
+        if !indexLoaded {
+            deletedIdsBeforeIndexLoad.insert(file.id)
+        }
         downloadedFiles.removeAll { $0.id == file.id }
         rebuildLookupIndex()
         saveIndex()
@@ -236,6 +278,10 @@ final class DownloadManager: ObservableObject {
 
     func clearAll() {
         let urls = downloadedFiles.map { fileURL(for: $0) }
+        if !indexLoaded {
+            clearedBeforeIndexLoad = true
+            deletedIdsBeforeIndexLoad.removeAll()
+        }
         downloadedFiles.removeAll()
         rebuildLookupIndex()
         saveIndex()
@@ -246,10 +292,18 @@ final class DownloadManager: ObservableObject {
         }
     }
 
-    private func updateProgress(key: String, value: Double) {
-        if value < 1.0, let existing = activeProgress[key], abs(existing - value) < 0.02 {
-            return
+    private func updateProgress(key: String, taskId: UUID, value: Double) {
+        guard activeTaskIDs[key] == taskId else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if value < 1.0 {
+            if let lastTime = lastProgressReportTime[key], now - lastTime < 0.25 {
+                return
+            }
+            if let existing = activeProgress[key], abs(existing - value) < 0.02 {
+                return
+            }
         }
+        lastProgressReportTime[key] = now
         activeProgress[key] = value
         if var info = activeDownloads[key] {
             info.progress = value
@@ -257,7 +311,7 @@ final class DownloadManager: ObservableObject {
         }
     }
 
-    private func performDownload(track: TrackDto, quality: String) async throws {
+    private func performDownload(track: TrackDto, quality: String, taskId: UUID) async throws {
         let key = track.effectiveTrackKey
         let platform = track.platform ?? "netease"
         let songId = track.effectiveSongId
@@ -283,6 +337,8 @@ final class DownloadManager: ObservableObject {
                 prefetch: false
             )
         )
+        try Task.checkCancellation()
+        guard activeTaskIDs[key] == taskId else { throw CancellationError() }
 
         let baseURL = await APIClient.shared.currentBaseURL()
         var candidates: [(url: URL, isProxy: Bool)] = []
@@ -298,15 +354,21 @@ final class DownloadManager: ObservableObject {
            ) {
             candidates.append((proxyURL, true))
         }
-        if let directStr = resolved.url, let directURL = URL(string: directStr) {
+        if let directStr = resolved.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !directStr.isEmpty,
+           let directURL = URL(string: directStr) {
             candidates.append((directURL, false))
         }
         for backupStr in resolved.backupUrls ?? [] {
-            if let backupURL = URL(string: backupStr) {
+            let trimmed = backupStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let backupURL = URL(string: trimmed) {
                 candidates.append((backupURL, false))
             }
         }
-        if candidates.isEmpty, let trackURLStr = track.url, let trackURL = URL(string: trackURLStr) {
+        if candidates.isEmpty,
+           let trackURLStr = track.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trackURLStr.isEmpty,
+           let trackURL = URL(string: trackURLStr) {
             candidates.append((trackURL, false))
         }
 
@@ -317,8 +379,17 @@ final class DownloadManager: ObservableObject {
         var downloadedTempURL: URL?
         var lastAttemptError: Error?
 
+        defer {
+            if let leftover = downloadedTempURL {
+                ioQueue.async {
+                    try? FileManager.default.removeItem(at: leftover)
+                }
+            }
+        }
+
         for candidate in candidates {
             try Task.checkCancellation()
+            guard activeTaskIDs[key] == taskId else { throw CancellationError() }
             do {
                 var request = URLRequest(url: candidate.url)
                 request.timeoutInterval = 120
@@ -339,13 +410,15 @@ final class DownloadManager: ObservableObject {
 
                 let tempURL = try await worker.download(request: request) { [weak self] pct in
                     Task { @MainActor [weak self] in
-                        self?.updateProgress(key: key, value: pct)
+                        self?.updateProgress(key: key, taskId: taskId, value: pct)
                     }
                 }
                 downloadedTempURL = tempURL
                 break
             } catch {
-                if Task.isCancelled { throw error }
+                if Task.isCancelled || activeTaskIDs[key] != taskId {
+                    throw error
+                }
                 lastAttemptError = error
             }
         }
@@ -353,19 +426,27 @@ final class DownloadManager: ObservableObject {
         guard let tempFile = downloadedTempURL else {
             throw lastAttemptError ?? APIError.server(L10n.t("所有下载节点均失败", "すべてのダウンロードノードで失敗しました"))
         }
+        try Task.checkCancellation()
+        guard activeTaskIDs[key] == taskId else { throw CancellationError() }
 
         let ext = inferredExtension(resolved: resolved)
         let safeName = sanitizeFilename("\(track.displayArtist) - \(track.title)")
-        let fileName = "\(safeName)_\(abs(key.hashValue)).\(ext)"
+        let fileName = "\(safeName)_\(Self.stableKeyHash(key)).\(ext)"
         let destination = downloadsDir.appendingPathComponent(fileName)
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.moveItem(at: tempFile, to: destination)
+        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempFile)
+        } else {
+            try FileManager.default.moveItem(at: tempFile, to: destination)
+        }
+        downloadedTempURL = nil
 
         let attrs = try? FileManager.default.attributesOfItem(atPath: destination.path)
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
 
+        let recordId = key.isEmpty ? fileName : key
         let record = LocalAudioFile(
-            id: key.isEmpty ? fileName : key,
+            id: recordId,
             trackKey: key,
             title: track.title,
             artist: track.displayArtist,
@@ -379,15 +460,45 @@ final class DownloadManager: ObservableObject {
             coverUrl: track.cover,
             downloadedAt: Date()
         )
+        let replacedFiles = downloadedFiles.filter { $0.id == record.id && $0.fileName != record.fileName }
         downloadedFiles.removeAll { $0.id == record.id }
         downloadedFiles.insert(record, at: 0)
         rebuildLookupIndex()
         saveIndex()
-        updateProgress(key: key, value: 1.0)
+        updateProgress(key: key, taskId: taskId, value: 1.0)
+
+        if !replacedFiles.isEmpty {
+            let obsoleteURLs = replacedFiles.map { fileURL(for: $0) }
+            ioQueue.async {
+                for url in obsoleteURLs {
+                    try? FileManager.default.removeItem(at: url)
+                }
+            }
+        }
 
         Task {
             try? await APIClient.shared.reportDownloadStat(category: "audio")
         }
+    }
+
+    nonisolated private static func stableKeyHash(_ input: String) -> String {
+        var hash: UInt64 = 14695981039346656037
+        for byte in input.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return String(format: "%016llx", hash)
+    }
+
+    nonisolated private static func isValidLocalAudioFile(at url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+              !isDir.boolValue,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attrs[.size] as? NSNumber)?.int64Value else {
+            return false
+        }
+        return size > 0
     }
 
     private func inferredExtension(resolved: ResolvedMusicData) -> String {
@@ -429,20 +540,30 @@ final class DownloadManager: ObservableObject {
         let idxURL = indexFileURL
         let dir = downloadsDir
         ioQueue.async { [weak self] in
-            guard let data = try? Data(contentsOf: idxURL),
-                  let items = try? JSONDecoder().decode([LocalAudioFile].self, from: data) else {
-                return
-            }
-            let validItems = items.filter {
-                FileManager.default.fileExists(atPath: dir.appendingPathComponent($0.fileName).path)
+            let validItems: [LocalAudioFile]
+            if let data = try? Data(contentsOf: idxURL),
+               let items = try? JSONDecoder().decode([LocalAudioFile].self, from: data) {
+                validItems = items.filter {
+                    Self.isValidLocalAudioFile(at: dir.appendingPathComponent($0.fileName))
+                }
+            } else {
+                validItems = []
             }
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
+                self.indexLoaded = true
+                if self.clearedBeforeIndexLoad {
+                    self.clearedBeforeIndexLoad = false
+                    self.deletedIdsBeforeIndexLoad.removeAll()
+                    return
+                }
+                let filtered = validItems.filter { !self.deletedIdsBeforeIndexLoad.contains($0.id) }
+                self.deletedIdsBeforeIndexLoad.removeAll()
                 if self.downloadedFiles.isEmpty {
-                    self.downloadedFiles = validItems
+                    self.downloadedFiles = filtered
                 } else {
                     let existingIds = Set(self.downloadedFiles.map { $0.id })
-                    self.downloadedFiles = self.downloadedFiles + validItems.filter { !existingIds.contains($0.id) }
+                    self.downloadedFiles = self.downloadedFiles + filtered.filter { !existingIds.contains($0.id) }
                 }
                 self.rebuildLookupIndex()
             }
@@ -452,7 +573,9 @@ final class DownloadManager: ObservableObject {
     private func saveIndex() {
         let snapshot = downloadedFiles
         let idxURL = indexFileURL
+        let dir = downloadsDir
         ioQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             if let data = try? JSONEncoder().encode(snapshot) {
                 try? data.write(to: idxURL, options: .atomic)
             }

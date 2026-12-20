@@ -1,5 +1,57 @@
 import SwiftUI
 
+private struct DiscoverIndexedTrack: Identifiable {
+    let id: String
+    let index: Int
+    let track: TrackDto
+}
+
+private func makeDiscoverIndexedTracks(_ tracks: [TrackDto]) -> [DiscoverIndexedTrack] {
+    var counts: [String: Int] = [:]
+    counts.reserveCapacity(tracks.count)
+    return tracks.enumerated().map { idx, track in
+        let base = track.id
+        let occ = counts[base, default: 0]
+        counts[base] = occ + 1
+        return DiscoverIndexedTrack(id: "\(base)#\(occ)", index: idx, track: track)
+    }
+}
+
+private struct DiscoverUniqueItem<Value>: Identifiable {
+    let id: String
+    let value: Value
+}
+
+private func makeDiscoverUniqueItems<Value>(_ items: [Value], key: (Value) -> String) -> [DiscoverUniqueItem<Value>] {
+    var counts: [String: Int] = [:]
+    counts.reserveCapacity(items.count)
+    return items.map { item in
+        let base = key(item)
+        let occ = counts[base, default: 0]
+        counts[base] = occ + 1
+        return DiscoverUniqueItem(id: "\(base)#\(occ)", value: item)
+    }
+}
+
+private struct AnnouncementSheetItem: Identifiable {
+    let id: String
+    let announcement: AnnouncementDto
+
+    init(_ announcement: AnnouncementDto) {
+        self.announcement = announcement
+        let ver = announcement.version ?? ""
+        let upd = announcement.updatedAt ?? ""
+        let ttl = announcement.title ?? ""
+        self.id = "\(ver)|\(upd)|\(ttl)|\(UUID().uuidString)"
+    }
+}
+
+private func isDiscoverCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    return (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+}
+
 struct DiscoverView: View {
     @EnvironmentObject private var auth: AuthStore
     @ObservedObject private var updateService = AppUpdateService.shared
@@ -11,9 +63,12 @@ struct DiscoverView: View {
     @State private var isRefreshingBatch = false
     @State private var discoverSeed = 1
     @State private var errorMessage: String?
-    @State private var selectedAnnouncement: AnnouncementDto?
+    @State private var selectedAnnouncementItem: AnnouncementSheetItem?
     @State private var showUpdatesSheet = false
     @State private var dismissedUpdateTag: String?
+    @State private var homeLoadTask: Task<Void, Never>?
+    @State private var homeRequestId = 0
+    @State private var artistsRequestId = 0
 
     private var activeIosAnnouncement: AnnouncementDto? {
         guard let iosAnn = updateService.iosAnnouncement,
@@ -82,18 +137,22 @@ struct DiscoverView: View {
                     }
 
                     if let categories = homeData?.categories, !categories.isEmpty {
+                        let categoryItems = makeDiscoverUniqueItems(categories) { $0 }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 categoryChip(title: L10n.t("全部", "すべて"), isSelected: selectedCategory == nil) {
+                                    guard selectedCategory != nil else { return }
                                     selectedCategory = nil
                                     discoverSeed = 1
-                                    Task { await loadHome(refresh: false) }
+                                    startHomeLoad(refresh: false)
                                 }
-                                ForEach(categories, id: \.self) { cat in
+                                ForEach(categoryItems) { item in
+                                    let cat = item.value
                                     categoryChip(title: cat, isSelected: selectedCategory == cat) {
+                                        guard selectedCategory != cat else { return }
                                         selectedCategory = cat
                                         discoverSeed = 1
-                                        Task { await loadHome(refresh: false) }
+                                        startHomeLoad(refresh: false)
                                     }
                                 }
                             }
@@ -102,10 +161,12 @@ struct DiscoverView: View {
                     }
 
                     if let charts = homeData?.charts, !charts.isEmpty {
+                        let chartItems = makeDiscoverUniqueItems(charts) { $0.id }
                         sectionHeader(title: L10n.t("热门榜单", "人気チャート"))
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 14) {
-                                ForEach(charts) { chart in
+                                ForEach(chartItems) { item in
+                                    let chart = item.value
                                     NavigationLink {
                                         ChartDetailView(chart: chart)
                                     } label: {
@@ -119,12 +180,13 @@ struct DiscoverView: View {
                     }
 
                     if let playlists = homeData?.playlists, !playlists.isEmpty {
+                        let playlistItems = makeDiscoverUniqueItems(playlists) { $0.id }
                         HStack {
                             Text(L10n.t("精选歌单", "おすすめプレイリスト"))
                                 .font(.title3.bold())
                             Spacer()
                             Button {
-                                Task { await shuffleDiscoverBatch() }
+                                startShuffleDiscoverBatch()
                             } label: {
                                 HStack(spacing: 4) {
                                     if isRefreshingBatch {
@@ -144,7 +206,8 @@ struct DiscoverView: View {
                         }
                         .padding(.horizontal)
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
-                            ForEach(playlists) { pl in
+                            ForEach(playlistItems) { item in
+                                let pl = item.value
                                 NavigationLink {
                                     RemotePlaylistDetailView(
                                         title: pl.title,
@@ -162,6 +225,7 @@ struct DiscoverView: View {
                     }
 
                     if !hotArtists.isEmpty {
+                        let artistItems = makeDiscoverUniqueItems(Array(hotArtists.prefix(12))) { $0.id }
                         HStack {
                             Text(L10n.t("热门歌手", "人気アーティスト"))
                                 .font(.title3.bold())
@@ -175,7 +239,8 @@ struct DiscoverView: View {
 
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 14) {
-                                ForEach(hotArtists.prefix(12)) { artist in
+                                ForEach(artistItems) { item in
+                                    let artist = item.value
                                     NavigationLink {
                                         ArtistDetailView(artist: artist)
                                     } label: {
@@ -218,7 +283,7 @@ struct DiscoverView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         discoverSeed += 1
-                        Task { await loadHome(refresh: true, seed: "\(discoverSeed)") }
+                        startHomeLoad(refresh: true, seed: "\(discoverSeed)")
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -226,6 +291,12 @@ struct DiscoverView: View {
             }
             .refreshable {
                 await loadAll()
+            }
+            .onDisappear {
+                homeLoadTask?.cancel()
+                homeLoadTask = nil
+                isLoading = false
+                isRefreshingBatch = false
             }
             .task {
                 if homeData == nil {
@@ -238,17 +309,10 @@ struct DiscoverView: View {
                     await loadAll()
                 }
             }
-            .sheet(
-                isPresented: Binding(
-                    get: { selectedAnnouncement != nil },
-                    set: { if !$0 { selectedAnnouncement = nil } }
-                )
-            ) {
-                if let ann = selectedAnnouncement {
-                    AnnouncementDetailSheet(announcement: ann)
-                        .presentationDetents([.medium, .large])
-                        .presentationDragIndicator(.visible)
-                }
+            .sheet(item: $selectedAnnouncementItem) { item in
+                AnnouncementDetailSheet(announcement: item.announcement)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $showUpdatesSheet) {
                 NavigationStack {
@@ -259,50 +323,98 @@ struct DiscoverView: View {
     }
 
     private func loadAll() async {
+        homeLoadTask?.cancel()
+        homeLoadTask = nil
+        isRefreshingBatch = false
         async let h: Void = loadHome(refresh: false)
         async let a: Void = loadHotArtists()
         _ = await (h, a)
     }
 
+    private func startHomeLoad(refresh: Bool, seed: String? = nil) {
+        homeLoadTask?.cancel()
+        isRefreshingBatch = false
+        homeLoadTask = Task {
+            await loadHome(refresh: refresh, seed: seed)
+        }
+    }
+
+    private func startShuffleDiscoverBatch() {
+        guard !isRefreshingBatch else { return }
+        homeLoadTask?.cancel()
+        homeLoadTask = Task {
+            await shuffleDiscoverBatch()
+        }
+    }
+
     private func loadHome(refresh: Bool, seed: String? = nil) async {
+        homeRequestId += 1
+        let reqId = homeRequestId
+        let category = selectedCategory ?? "全部"
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if reqId == homeRequestId {
+                isLoading = false
+            }
+        }
         do {
-            homeData = try await APIClient.shared.discoverHome(
+            let next = try await APIClient.shared.discoverHome(
                 source: "all",
-                category: selectedCategory ?? "全部",
+                category: category,
                 limit: 20,
                 refresh: refresh,
                 seed: seed
             )
+            guard !Task.isCancelled, reqId == homeRequestId else { return }
+            homeData = next
         } catch {
+            guard !Task.isCancelled, reqId == homeRequestId, !isDiscoverCancellationError(error) else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func shuffleDiscoverBatch() async {
         guard !isRefreshingBatch else { return }
+        homeRequestId += 1
+        let reqId = homeRequestId
         discoverSeed += 1
+        let seed = "\(discoverSeed)"
+        let category = selectedCategory ?? "全部"
         isRefreshingBatch = true
-        defer { isRefreshingBatch = false }
+        defer {
+            if reqId == homeRequestId {
+                isRefreshingBatch = false
+            }
+        }
         do {
             let next = try await APIClient.shared.discoverHome(
                 source: "all",
-                category: selectedCategory ?? "全部",
+                category: category,
                 limit: 20,
                 refresh: true,
-                seed: "\(discoverSeed)"
+                seed: seed
             )
+            guard !Task.isCancelled, reqId == homeRequestId else { return }
             homeData = next
+            errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            guard !Task.isCancelled, reqId == homeRequestId, !isDiscoverCancellationError(error) else { return }
+            if homeData == nil {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
     private func loadHotArtists() async {
-        if let res = try? await APIClient.shared.hotArtists(limit: 16, offset: 0) {
+        artistsRequestId += 1
+        let reqId = artistsRequestId
+        do {
+            let res = try await APIClient.shared.hotArtists(limit: 16, offset: 0)
+            guard !Task.isCancelled, reqId == artistsRequestId else { return }
             hotArtists = res.items
+        } catch {
+            // Keep existing or snapshot artists on transient/cancelled error
         }
     }
 
@@ -339,7 +451,8 @@ struct DiscoverView: View {
 
     private func announcementCard(title: String, content: String, announcement: AnnouncementDto) -> some View {
         Button {
-            selectedAnnouncement = announcement
+            showUpdatesSheet = false
+            selectedAnnouncementItem = AnnouncementSheetItem(announcement)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -376,6 +489,7 @@ struct DiscoverView: View {
     private func updateAvailableBanner(release: GitHubReleaseDto) -> some View {
         HStack(spacing: 10) {
             Button {
+                selectedAnnouncementItem = nil
                 showUpdatesSheet = true
             } label: {
                 HStack(spacing: 10) {
@@ -528,12 +642,11 @@ struct ChartDetailView: View {
     let chart: ChartMetaDto
     @State private var tracks: [TrackDto] = []
     @State private var isLoading = false
-    @State private var isRefreshingBatch = false
-    @State private var discoverSeed = 1
     @State private var errorMessage: String?
     @State private var sheetTrack: TrackDto?
 
     var body: some View {
+        let rows = makeDiscoverIndexedTracks(tracks)
         List {
             if !tracks.isEmpty {
                 Button {
@@ -547,11 +660,11 @@ struct ChartDetailView: View {
                 }
             }
 
-            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+            ForEach(rows) { item in
                 TrackRowView(
-                    track: track,
-                    index: idx,
-                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
+                    track: item.track,
+                    index: item.index,
+                    onTap: { AudioPlayerManager.shared.play(track: item.track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -563,7 +676,13 @@ struct ChartDetailView: View {
             if isLoading && tracks.isEmpty {
                 ProgressView(L10n.t("加载榜单...", "チャートを読み込み中..."))
             } else if let errorMessage = errorMessage, tracks.isEmpty {
-                Text(errorMessage).foregroundColor(.secondary)
+                VStack(spacing: 10) {
+                    Text(errorMessage).foregroundColor(.secondary)
+                    Button(L10n.t("重试", "再試行")) {
+                        Task { await load() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             }
         }
         .sheet(item: $sheetTrack) { t in
@@ -576,11 +695,14 @@ struct ChartDetailView: View {
 
     private func load() async {
         isLoading = true
+        errorMessage = nil
         defer { isLoading = false }
         do {
             let res = try await APIClient.shared.chartDetail(chartKey: chart.key, limit: 100, offset: 0)
+            guard !Task.isCancelled else { return }
             tracks = res.items
         } catch {
+            guard !Task.isCancelled, !isDiscoverCancellationError(error) else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -606,6 +728,7 @@ struct RemotePlaylistDetailView: View {
     }
 
     var body: some View {
+        let rows = makeDiscoverIndexedTracks(tracks)
         List {
             if let collectMessage = collectMessage, !collectMessage.isEmpty {
                 Section {
@@ -627,11 +750,11 @@ struct RemotePlaylistDetailView: View {
                 }
             }
 
-            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+            ForEach(rows) { item in
                 TrackRowView(
-                    track: track,
-                    index: idx,
-                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
+                    track: item.track,
+                    index: item.index,
+                    onTap: { AudioPlayerManager.shared.play(track: item.track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -658,43 +781,59 @@ struct RemotePlaylistDetailView: View {
             if isLoading && tracks.isEmpty {
                 ProgressView(L10n.t("加载歌单...", "プレイリストを読み込み中..."))
             } else if let errorMessage = errorMessage, tracks.isEmpty {
-                Text(errorMessage).foregroundColor(.secondary)
+                VStack(spacing: 10) {
+                    Text(errorMessage).foregroundColor(.secondary)
+                    Button(L10n.t("重试", "再試行")) {
+                        Task { await loadPlaylist() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             }
         }
         .sheet(item: $sheetTrack) { t in
             AddToPlaylistSheet(track: t)
         }
         .task {
-            isLoading = true
-            defer { isLoading = false }
-            do {
-                let res = try await APIClient.shared.discoverPlaylist(platform: platform, playlistId: playlistId, limit: 200)
-                tracks = res.items
-                if let t = res.title, !t.isEmpty {
-                    displayTitle = t
-                }
-            } catch {
-                errorMessage = error.localizedDescription
+            await loadPlaylist()
+        }
+    }
+
+    private func loadPlaylist() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let res = try await APIClient.shared.discoverPlaylist(platform: platform, playlistId: playlistId, limit: 200)
+            guard !Task.isCancelled else { return }
+            tracks = res.items
+            if let t = res.title, !t.isEmpty {
+                displayTitle = t
             }
+        } catch {
+            guard !Task.isCancelled, !isDiscoverCancellationError(error) else { return }
+            errorMessage = error.localizedDescription
         }
     }
 
     private func toggleCollect() {
+        guard !isTogglingCollect else { return }
         guard auth.isAuthenticated else {
             collectMessage = L10n.t("请先在「我的」页面登录后再收藏歌单", "「マイページ」でログインしてからプレイリストをお気に入り登録してください")
             return
         }
         isTogglingCollect = true
         collectMessage = nil
+        let targetTitle = displayTitle.isEmpty ? title : displayTitle
+        let snapshotTracks = tracks
         Task {
             defer { isTogglingCollect = false }
             do {
                 let collected = try await auth.toggleCollectPlaylist(
-                    title: displayTitle.isEmpty ? title : displayTitle,
+                    title: targetTitle,
                     platform: platform,
                     playlistId: playlistId,
                     cover: cover,
-                    tracks: tracks
+                    tracks: snapshotTracks
                 )
                 collectMessage = collected
                     ? L10n.t("已收藏到「我的歌单」", "「マイプレイリスト」にお気に入り登録しました")
@@ -711,16 +850,20 @@ struct HotArtistsView: View {
     @State private var areas: [ArtistAreaOption] = []
     @State private var selectedArea: String?
     @State private var isLoading = false
+    @State private var loadTask: Task<Void, Never>?
+    @State private var loadRequestId = 0
 
     var body: some View {
+        let artistItems = makeDiscoverUniqueItems(artists) { $0.id }
         List {
             if !areas.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
                         ForEach(areas) { area in
                             Button(area.label) {
+                                guard selectedArea != area.key else { return }
                                 selectedArea = area.key
-                                Task { await load() }
+                                startLoad()
                             }
                             .buttonStyle(.bordered)
                             .tint(selectedArea == area.key ? .accentColor : .secondary)
@@ -730,7 +873,8 @@ struct HotArtistsView: View {
                 }
             }
 
-            ForEach(artists) { artist in
+            ForEach(artistItems) { item in
+                let artist = item.value
                 NavigationLink {
                     ArtistDetailView(artist: artist)
                 } label: {
@@ -752,17 +896,39 @@ struct HotArtistsView: View {
                 ProgressView()
             }
         }
+        .onDisappear {
+            loadTask?.cancel()
+            loadTask = nil
+        }
         .task {
             await load()
         }
     }
 
+    private func startLoad() {
+        loadTask?.cancel()
+        loadTask = Task {
+            await load()
+        }
+    }
+
     private func load() async {
+        loadRequestId += 1
+        let reqId = loadRequestId
+        let area = selectedArea
         isLoading = true
-        defer { isLoading = false }
-        if let res = try? await APIClient.shared.hotArtists(area: selectedArea, limit: 50, offset: 0) {
+        defer {
+            if reqId == loadRequestId {
+                isLoading = false
+            }
+        }
+        do {
+            let res = try await APIClient.shared.hotArtists(area: area, limit: 50, offset: 0)
+            guard !Task.isCancelled, reqId == loadRequestId else { return }
             artists = res.items
             if let a = res.areas, !a.isEmpty { areas = a }
+        } catch {
+            // Keep existing items on cancellation or transient error
         }
     }
 }
@@ -775,6 +941,7 @@ struct ArtistDetailView: View {
     @State private var sheetTrack: TrackDto?
 
     var body: some View {
+        let rows = makeDiscoverIndexedTracks(tracks)
         List {
             if let info = detailArtist ?? Optional(artist) {
                 HStack(spacing: 14) {
@@ -805,11 +972,11 @@ struct ArtistDetailView: View {
                 }
             }
 
-            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+            ForEach(rows) { item in
                 TrackRowView(
-                    track: track,
-                    index: idx,
-                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
+                    track: item.track,
+                    index: item.index,
+                    onTap: { AudioPlayerManager.shared.play(track: item.track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -834,7 +1001,7 @@ struct ArtistDetailView: View {
                 name: artist.name,
                 mode: "songs",
                 limit: 50
-            ) {
+            ), !Task.isCancelled {
                 detailArtist = res.artist
                 tracks = res.tracks
             }
@@ -854,6 +1021,7 @@ struct AlbumDetailView: View {
     var body: some View {
         List {
             if let detail = detail {
+                let rows = makeDiscoverIndexedTracks(detail.tracks)
                 HStack(spacing: 14) {
                     ArtworkImage(urlString: detail.cover, size: 80, cornerRadius: 10)
                     VStack(alignment: .leading, spacing: 4) {
@@ -883,11 +1051,11 @@ struct AlbumDetailView: View {
                     }
                 }
 
-                ForEach(Array(detail.tracks.enumerated()), id: \.offset) { idx, track in
+                ForEach(rows) { item in
                     TrackRowView(
-                        track: track,
-                        index: idx,
-                        onTap: { AudioPlayerManager.shared.play(track: track, in: detail.tracks) },
+                        track: item.track,
+                        index: item.index,
+                        onTap: { AudioPlayerManager.shared.play(track: item.track, in: detail.tracks) },
                         onAddToPlaylist: { sheetTrack = $0 }
                     )
                 }
@@ -907,7 +1075,10 @@ struct AlbumDetailView: View {
         .task {
             isLoading = true
             defer { isLoading = false }
-            detail = try? await APIClient.shared.albumDetail(platform: platform, albumId: albumId)
+            let loaded = try? await APIClient.shared.albumDetail(platform: platform, albumId: albumId)
+            if !Task.isCancelled, let loaded = loaded {
+                detail = loaded
+            }
         }
     }
 }

@@ -10,6 +10,7 @@ private enum ReleaseDateParser {
     private static let isoStandard = ISO8601DateFormatter()
     private static let displayFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         return f
     }()
@@ -201,6 +202,8 @@ final class AppUpdateService: ObservableObject {
                 if seenSig != ann.signature {
                     pendingPopupAnnouncement = ann
                 }
+            } else {
+                pendingPopupAnnouncement = nil
             }
         }
     }
@@ -238,22 +241,67 @@ final class AppUpdateService: ObservableObject {
         return s
     }
 
+    private static func parseVersion(_ raw: String) -> (core: [Int], prerelease: [String]?) {
+        var s = normalizedVersionString(raw)
+        if let plusIdx = s.firstIndex(of: "+") {
+            s = String(s[..<plusIdx])
+        }
+        let coreStr: String
+        let prerelease: [String]?
+        if let dashIdx = s.firstIndex(of: "-") {
+            coreStr = String(s[..<dashIdx])
+            let preStr = String(s[s.index(after: dashIdx)...])
+            let parts = preStr.split(separator: ".").map(String.init)
+            prerelease = parts.isEmpty ? nil : parts
+        } else {
+            coreStr = s
+            prerelease = nil
+        }
+        let core = coreStr
+            .split(separator: ".")
+            .map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
+        return (core, prerelease)
+    }
+
     static func isVersion(_ remote: String, newerThan local: String) -> Bool {
-        let rParts = normalizedVersionString(remote)
-            .split(separator: ".")
-            .map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
-        let lParts = normalizedVersionString(local)
-            .split(separator: ".")
-            .map { Int($0.prefix(while: { $0.isNumber })) ?? 0 }
-        let count = max(rParts.count, lParts.count)
+        let r = parseVersion(remote)
+        let l = parseVersion(local)
+        let count = max(r.core.count, l.core.count)
         for idx in 0..<count {
-            let rv = idx < rParts.count ? rParts[idx] : 0
-            let lv = idx < lParts.count ? lParts[idx] : 0
+            let rv = idx < r.core.count ? r.core[idx] : 0
+            let lv = idx < l.core.count ? l.core[idx] : 0
             if rv != lv {
                 return rv > lv
             }
         }
-        return false
+        switch (r.prerelease, l.prerelease) {
+        case (nil, nil):
+            return false
+        case (nil, .some):
+            return true
+        case (.some, nil):
+            return false
+        case (.some(let rPre), .some(let lPre)):
+            let minCount = min(rPre.count, lPre.count)
+            for idx in 0..<minCount {
+                let rp = rPre[idx]
+                let lp = lPre[idx]
+                if rp == lp { continue }
+                let rNum = !rp.isEmpty && rp.allSatisfy({ $0.isASCII && $0.isNumber }) ? Int(rp) : nil
+                let lNum = !lp.isEmpty && lp.allSatisfy({ $0.isASCII && $0.isNumber }) ? Int(lp) : nil
+                switch (rNum, lNum) {
+                case (.some(let rn), .some(let ln)):
+                    return rn > ln
+                case (.some, nil):
+                    return false
+                case (nil, .some):
+                    return true
+                case (nil, nil):
+                    return rp.lowercased() > lp.lowercased()
+                }
+            }
+            return rPre.count > lPre.count
+        }
     }
 
     func checkForUpdates(force: Bool = false) async {
@@ -311,7 +359,7 @@ final class AppUpdateService: ObservableObject {
             releases = published
             latestRelease = published.first
             if let latest = latestRelease {
-                hasUpdate = Self.isVersion(latest.tagName, newerThan: Self.currentVersion)
+                hasUpdate = Self.isVersion(latest.tagName, newerThan: currentVer)
             } else {
                 hasUpdate = false
             }

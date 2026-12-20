@@ -1,5 +1,28 @@
 import SwiftUI
 
+private struct PlaylistIndexedTrack: Identifiable {
+    let id: String
+    let index: Int
+    let track: TrackDto
+}
+
+private func makePlaylistIndexedTracks(_ tracks: [TrackDto]) -> [PlaylistIndexedTrack] {
+    var counts: [String: Int] = [:]
+    counts.reserveCapacity(tracks.count)
+    return tracks.enumerated().map { idx, track in
+        let base = track.id
+        let occ = counts[base, default: 0]
+        counts[base] = occ + 1
+        return PlaylistIndexedTrack(id: "\(base)#\(occ)", index: idx, track: track)
+    }
+}
+
+private func isPlaylistCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    return (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+}
+
 struct PlaylistDetailView: View {
     let playlist: UserPlaylistDto
     @EnvironmentObject private var auth: AuthStore
@@ -8,6 +31,8 @@ struct PlaylistDetailView: View {
     @State private var currentPlaylist: UserPlaylistDto?
     @State private var tracks: [TrackDto] = []
     @State private var isLoading = false
+    @State private var isSyncing = false
+    @State private var isUpdatingShare = false
     @State private var statusMessage: String?
 
     @State private var showRenameAlert = false
@@ -62,21 +87,38 @@ struct PlaylistDetailView: View {
             }
 
             Section {
-                ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                let rows = makePlaylistIndexedTracks(tracks)
+                ForEach(rows) { item in
                     TrackRowView(
-                        track: track,
-                        index: idx,
-                        onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
+                        track: item.track,
+                        index: item.index,
+                        onTap: { AudioPlayerManager.shared.play(track: item.track, in: tracks) },
                         onAddToPlaylist: { sheetTrack = $0 }
                     )
                 }
                 .onDelete { offsets in
+                    let targetKeys = offsets.compactMap { idx -> String? in
+                        guard tracks.indices.contains(idx) else { return nil }
+                        return tracks[idx].effectiveTrackKey
+                    }
+                    guard !targetKeys.isEmpty else { return }
+                    let targetPlaylistId = activePlaylist.id
+                    tracks.remove(atOffsets: offsets)
                     Task {
-                        for idx in offsets {
-                            let key = tracks[idx].effectiveTrackKey
-                            _ = try? await APIClient.shared.removeTrackFromPlaylist(id: activePlaylist.id, trackKey: key)
+                        var firstError: String?
+                        for key in targetKeys {
+                            do {
+                                _ = try await APIClient.shared.removeTrackFromPlaylist(id: targetPlaylistId, trackKey: key)
+                            } catch {
+                                if firstError == nil {
+                                    firstError = error.localizedDescription
+                                }
+                            }
                         }
-                        tracks.remove(atOffsets: offsets)
+                        if let firstError = firstError {
+                            statusMessage = firstError
+                            await loadTracks()
+                        }
                         await auth.refreshPlaylists()
                     }
                 }
@@ -88,12 +130,13 @@ struct PlaylistDetailView: View {
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    if activePlaylist.canSync == true || (activePlaylist.sourceUrl != nil && !activePlaylist.sourceUrl!.isEmpty) {
+                    if activePlaylist.canSync == true || !(activePlaylist.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
                         Button {
                             syncPlaylist()
                         } label: {
                             Label(L10n.t("同步原歌单", "元プレイリストと同期"), systemImage: "arrow.triangle.2.circlepath")
                         }
+                        .disabled(isSyncing)
                     }
 
                     Button {
@@ -117,6 +160,7 @@ struct PlaylistDetailView: View {
                             systemImage: activePlaylist.isPublic == true ? "lock" : "square.and.arrow.up"
                         )
                     }
+                    .disabled(isUpdatingShare)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -127,18 +171,26 @@ struct PlaylistDetailView: View {
                 ProgressView(L10n.t("加载歌单...", "プレイリストを読み込み中..."))
             }
         }
+        .refreshable {
+            await loadTracks()
+        }
         .alert(L10n.t("重命名歌单", "プレイリスト名を変更"), isPresented: $showRenameAlert) {
             TextField(L10n.t("新名称", "新しい名前"), text: $renameText)
             Button(L10n.t("取消", "キャンセル"), role: .cancel) {}
             Button(L10n.t("保存", "保存")) {
+                let nextName = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !nextName.isEmpty else { return }
+                let targetId = activePlaylist.id
+                let desc = activePlaylist.description ?? ""
                 Task {
                     do {
                         let updated = try await APIClient.shared.updatePlaylist(
-                            id: activePlaylist.id,
-                            name: renameText,
-                            description: activePlaylist.description ?? ""
+                            id: targetId,
+                            name: nextName,
+                            description: desc
                         )
                         currentPlaylist = updated
+                        statusMessage = L10n.t("已重命名为「\(nextName)」", "「\(nextName)」に変更しました")
                         await auth.refreshPlaylists()
                     } catch {
                         statusMessage = error.localizedDescription
@@ -148,7 +200,10 @@ struct PlaylistDetailView: View {
         }
         .sheet(isPresented: $showHealSheet) {
             PlaylistHealSheet(playlistId: activePlaylist.id, preferredQuality: settings.preferredPlayQuality) {
-                Task { await loadTracks() }
+                Task {
+                    await loadTracks()
+                    await auth.refreshPlaylists()
+                }
             }
         }
         .sheet(item: $sheetTrack) { t in
@@ -164,20 +219,27 @@ struct PlaylistDetailView: View {
         defer { isLoading = false }
         do {
             let detail = try await APIClient.shared.playlistTracks(id: playlist.id)
+            guard !Task.isCancelled else { return }
             if let pl = detail.playlist {
                 currentPlaylist = pl
             }
             tracks = detail.tracks
         } catch {
+            guard !Task.isCancelled, !isPlaylistCancellationError(error) else { return }
             statusMessage = error.localizedDescription
         }
     }
 
     private func syncPlaylist() {
+        guard !isSyncing else { return }
+        isSyncing = true
+        let targetId = activePlaylist.id
+        let sourceURL = activePlaylist.sourceUrl
         statusMessage = L10n.t("正在同步外部歌单...", "外部プレイリストを同期中...")
         Task {
+            defer { isSyncing = false }
             do {
-                let res = try await APIClient.shared.syncPlaylist(id: activePlaylist.id, url: activePlaylist.sourceUrl)
+                let res = try await APIClient.shared.syncPlaylist(id: targetId, url: sourceURL)
                 if let pl = res.playlist { currentPlaylist = pl }
                 if let list = res.tracks { tracks = list }
                 let added = res.added ?? 0
@@ -191,10 +253,14 @@ struct PlaylistDetailView: View {
     }
 
     private func toggleShare() {
+        guard !isUpdatingShare else { return }
+        isUpdatingShare = true
+        let targetId = activePlaylist.id
         let nextPublic = !(activePlaylist.isPublic ?? false)
         Task {
+            defer { isUpdatingShare = false }
             do {
-                let res = try await APIClient.shared.sharePlaylist(id: activePlaylist.id, isPublic: nextPublic)
+                let res = try await APIClient.shared.sharePlaylist(id: targetId, isPublic: nextPublic)
                 let shareTarget = res.shareUrl ?? res.shareSlug ?? ""
                 statusMessage = res.isPublic == true
                     ? L10n.t("已设为公开分享: \(shareTarget)", "公開設定にしました: \(shareTarget)")
@@ -236,7 +302,7 @@ struct PlaylistHealSheet: View {
 
                     if let replacements = p.replacements, !replacements.isEmpty {
                         Section(L10n.t("待应用替换 (\(replacements.count))", "置換候補 (\(replacements.count))")) {
-                            ForEach(Array(replacements.enumerated()), id: \.offset) { _, rep in
+                            ForEach(Array(replacements.enumerated()), id: \.offset) { idx, rep in
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("\(rep.title ?? "") - \(rep.artist ?? "")")
                                         .font(.subheadline.weight(.medium))
@@ -245,6 +311,7 @@ struct PlaylistHealSheet: View {
                                         if let q = rep.quality { QualityBadge(text: q) }
                                     }
                                 }
+                                .id("\(idx)-\(rep.oldTrackKey ?? rep.trackKey ?? rep.title ?? "")")
                             }
                         }
                     }
@@ -275,11 +342,14 @@ struct PlaylistHealSheet: View {
 
     private func startHeal() async {
         isRunning = true
+        errorMessage = nil
         defer { isRunning = false }
         do {
             let start = try await APIClient.shared.startPlaylistHeal(id: playlistId, preferredQuality: preferredQuality)
+            guard !Task.isCancelled else { return }
             while !Task.isCancelled {
                 let p = try await APIClient.shared.healProgress(jobId: start.jobId)
+                guard !Task.isCancelled else { return }
                 progress = p
                 if p.completed == true || p.status == "failed" || p.status == "error" {
                     if let err = p.error, !err.isEmpty {
@@ -290,11 +360,13 @@ struct PlaylistHealSheet: View {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
             }
         } catch {
+            guard !Task.isCancelled, !isPlaylistCancellationError(error) else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func applyHeal(jobId: String, replacements: [PlaylistHealReplacementDto]) {
+        guard !isApplying else { return }
         isApplying = true
         Task {
             defer { isApplying = false }

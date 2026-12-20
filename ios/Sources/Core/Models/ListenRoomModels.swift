@@ -29,7 +29,11 @@ struct ListenRoomTrackDto: Codable, Identifiable {
     let mediaMid: String?
     let albumId: String?
 
-    var id: String { trackKey ?? "\(title)-\(songId ?? UUID().uuidString)" }
+    var id: String {
+        if let k = trackKey, !k.isEmpty { return k }
+        if let s = songId, !s.isEmpty { return "\(platform ?? ""):\(s)" }
+        return "\(platform ?? ""):\(title):\(artist ?? "")"
+    }
 
     enum CodingKeys: String, CodingKey {
         case trackKey = "track_key"
@@ -134,6 +138,15 @@ struct ListenRoomPlaybackDto: Codable {
         case serverTs = "server_ts"
         case updatedBy = "updated_by"
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        playing = c.decodeLossyBoolIfPresent(forKey: .playing)
+        positionSec = c.decodeLossyDoubleIfPresent(forKey: .positionSec)
+        track = try? c.decodeIfPresent(ListenRoomTrackDto.self, forKey: .track)
+        serverTs = c.decodeLossyDoubleIfPresent(forKey: .serverTs)
+        updatedBy = c.decodeLossyStringIfPresent(forKey: .updatedBy)
+    }
 }
 
 struct ListenRoomChatMessageDto: Codable, Identifiable {
@@ -181,22 +194,45 @@ struct ListenRoomStateData: Codable {
         case role, you, members, queue, chat, playback
         case serverTs = "server_ts"
     }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        roomId = c.decodeLossyStringIfPresent(forKey: .roomId) ?? ""
+        name = c.decodeLossyStringIfPresent(forKey: .name)
+        collaborative = c.decodeLossyBoolIfPresent(forKey: .collaborative)
+        inviteUrl = c.decodeLossyStringIfPresent(forKey: .inviteUrl)
+        role = c.decodeLossyStringIfPresent(forKey: .role)
+        you = try? c.decodeIfPresent(ListenRoomMemberDto.self, forKey: .you)
+        members = try? c.decodeIfPresent([ListenRoomMemberDto].self, forKey: .members)
+        queue = try? c.decodeIfPresent([ListenRoomTrackDto].self, forKey: .queue)
+        chat = try? c.decodeIfPresent([ListenRoomChatMessageDto].self, forKey: .chat)
+        playback = try? c.decodeIfPresent(ListenRoomPlaybackDto.self, forKey: .playback)
+        serverTs = c.decodeLossyDoubleIfPresent(forKey: .serverTs)
+    }
 }
 
 // MARK: - Outbound WebSocket Messages
 
 struct WsChatSendMessage: Codable {
-    let type = "chat"
+    var type: String = "chat"
     let text: String
+
+    enum CodingKeys: String, CodingKey {
+        case type, text
+    }
 }
 
 struct WsPingMessage: Codable {
-    let type = "ping"
+    var type: String = "ping"
     let t0: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case type, t0
+    }
 }
 
 struct WsPlaybackControlMessage: Codable {
-    let type = "playback"
+    var type: String = "playback"
     let positionSec: Double
     let track: ListenRoomTrackDto?
     let playing: Bool
@@ -211,17 +247,25 @@ struct WsPlaybackControlMessage: Codable {
 }
 
 struct WsQueueAddMessage: Codable {
-    let type = "queue_add"
+    var type: String = "queue_add"
     let track: ListenRoomTrackDto
+
+    enum CodingKeys: String, CodingKey {
+        case type, track
+    }
 }
 
 struct WsQueueRemoveByIndexMessage: Codable {
-    let type = "queue_remove"
+    var type: String = "queue_remove"
     let index: Int
+
+    enum CodingKeys: String, CodingKey {
+        case type, index
+    }
 }
 
 struct WsQueueReorderMessage: Codable {
-    let type = "queue_reorder"
+    var type: String = "queue_reorder"
     let fromIndex: Int
     let toIndex: Int
 
@@ -233,5 +277,9 @@ struct WsQueueReorderMessage: Codable {
 }
 
 struct WsSyncRequestMessage: Codable {
-    let type = "sync"
+    var type: String = "sync"
+
+    enum CodingKeys: String, CodingKey {
+        case type
+    }
 }

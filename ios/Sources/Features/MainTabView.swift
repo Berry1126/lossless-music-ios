@@ -1,10 +1,10 @@
 import SwiftUI
+import Combine
 
 struct MainTabView: View {
-    @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var settings: AppSettings
     @State private var selectedTab = 0
     @State private var showFullPlayer = false
+    @State private var languageRevision = 0
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -32,27 +32,39 @@ struct MainTabView: View {
                 }
                 .tag(3)
         }
-        .id(settings.appLanguage)
+        .id(languageRevision)
+        .onReceive(AppSettings.shared.$appLanguage.dropFirst().removeDuplicates()) { _ in
+            languageRevision &+= 1
+        }
         .safeAreaInset(edge: .bottom) {
             MiniPlayerInsetHost(showFullPlayer: $showFullPlayer)
         }
         .fullScreenCover(isPresented: $showFullPlayer) {
             NowPlayingView()
         }
-        .alert(
-            L10n.t("登录状态提示", "ログイン通知"),
-            isPresented: Binding(
-                get: { auth.kickedBannerMessage != nil },
-                set: { if !$0 { auth.kickedBannerMessage = nil } }
-            )
-        ) {
-            Button(L10n.t("确定", "OK"), role: .cancel) {
-                auth.kickedBannerMessage = nil
-            }
-        } message: {
-            Text(auth.kickedBannerMessage ?? "")
-        }
+        .modifier(KickedBannerAlertHost())
         .modifier(ForceUpdateAlertHost())
+    }
+}
+
+private struct KickedBannerAlertHost: ViewModifier {
+    @ObservedObject private var auth = AuthStore.shared
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                L10n.t("登录状态提示", "ログイン通知"),
+                isPresented: Binding(
+                    get: { auth.kickedBannerMessage != nil },
+                    set: { if !$0 { auth.kickedBannerMessage = nil } }
+                )
+            ) {
+                Button(L10n.t("确定", "OK"), role: .cancel) {
+                    auth.kickedBannerMessage = nil
+                }
+            } message: {
+                Text(auth.kickedBannerMessage ?? "")
+            }
     }
 }
 
@@ -75,6 +87,11 @@ private struct ForceUpdateAlertHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onChange(of: updateService.maintenanceEnabled) { enabled in
+                if !enabled {
+                    dismissedMaintenance = false
+                }
+            }
             .alert(
                 L10n.t("需要更新版本", "アップデートが必要です"),
                 isPresented: Binding(

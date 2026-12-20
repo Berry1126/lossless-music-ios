@@ -2,12 +2,14 @@ import SwiftUI
 
 struct DownloadsView: View {
     @EnvironmentObject private var downloads: DownloadManager
-    @EnvironmentObject private var player: AudioPlayerManager
 
     var body: some View {
         List {
             if !downloads.activeDownloads.isEmpty {
-                let activeItems = downloads.activeDownloads.values.sorted { $0.title < $1.title }
+                let activeItems = downloads.activeDownloads.values.sorted {
+                    if $0.title != $1.title { return $0.title < $1.title }
+                    return $0.trackKey < $1.trackKey
+                }
                 Section(L10n.t("正在下载", "ダウンロード中")) {
                     ForEach(activeItems) { info in
                         HStack(spacing: 12) {
@@ -60,14 +62,14 @@ struct DownloadsView: View {
                     )
                     .listRowSeparator(.hidden)
                 } else {
-                    let tracks = downloads.downloadedFiles.map { file in
-                        file.toTrackDto(localURL: downloads.fileURL(for: file))
-                    }
                     ForEach(downloads.downloadedFiles) { file in
                         let fileURL = downloads.fileURL(for: file)
                         HStack(spacing: 12) {
                             Button {
-                                player.play(track: file.toTrackDto(localURL: fileURL), in: tracks)
+                                let tracks = downloads.downloadedFiles.map { item in
+                                    item.toTrackDto(localURL: downloads.fileURL(for: item))
+                                }
+                                AudioPlayerManager.shared.play(track: file.toTrackDto(localURL: fileURL), in: tracks)
                             } label: {
                                 HStack(spacing: 12) {
                                     ArtworkImage(urlString: file.coverUrl, size: 48, cornerRadius: 8)
@@ -99,8 +101,12 @@ struct DownloadsView: View {
                         }
                     }
                     .onDelete { offsets in
-                        for idx in offsets {
-                            downloads.delete(downloads.downloadedFiles[idx])
+                        let targets = offsets.compactMap { idx -> LocalAudioFile? in
+                            guard downloads.downloadedFiles.indices.contains(idx) else { return nil }
+                            return downloads.downloadedFiles[idx]
+                        }
+                        for file in targets {
+                            downloads.delete(file)
                         }
                     }
                 }

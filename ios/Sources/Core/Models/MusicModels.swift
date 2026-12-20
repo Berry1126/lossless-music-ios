@@ -504,8 +504,14 @@ struct ParsedTrackData: Codable {
     }
 
     func toTrackDto() -> TrackDto {
-        TrackDto(
-            trackKey: (platform != nil && songId != nil) ? "\(platform!):\(songId!)" : songId,
+        let computedKey: String?
+        if let p = platform, !p.isEmpty, let s = songId, !s.isEmpty {
+            computedKey = "\(p):\(s)"
+        } else {
+            computedKey = songId
+        }
+        return TrackDto(
+            trackKey: computedKey,
             rawId: songId,
             songId: songId,
             title: title ?? "未知曲目",
@@ -938,7 +944,7 @@ struct CommentItemDto: Codable, Identifiable {
         avatarUrl = c.decodeLossyStringIfPresent(forKey: .avatarUrl)
         content = c.decodeLossyStringIfPresent(forKey: .content)
         likedCount = c.decodeLossyIntIfPresent(forKey: .likedCount)
-        timeMs = try? c.decodeIfPresent(Int64.self, forKey: .timeMs)
+        timeMs = c.decodeLossyInt64IfPresent(forKey: .timeMs)
         timeDisplay = c.decodeLossyStringIfPresent(forKey: .timeDisplay)
         location = c.decodeLossyStringIfPresent(forKey: .location)
         replied = try? c.decodeIfPresent([CommentReplyDto].self, forKey: .replied)
