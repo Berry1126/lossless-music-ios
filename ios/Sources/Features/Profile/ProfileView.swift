@@ -100,39 +100,7 @@ struct ProfileView: View {
                     accountHeaderCard
 
                     if let quota = profileBundle?.quota ?? auth.quota {
-                        settingsCard(title: L10n.t("每日配额", "1日のクォータ")) {
-                            cardValueRow(
-                                label: L10n.t("下载配额", "ダウンロード残り"),
-                                value: "\(quota.remaining ?? 0) / \(quota.limit ?? 0)"
-                            )
-                            if let playQ = quota.losslessPlayQuota {
-                                Divider().padding(.leading, 16)
-                                if playQ.unlimited == true {
-                                    cardValueRow(
-                                        label: L10n.t("无损播放", "ロスレス再生"),
-                                        value: L10n.t("不限量", "無制限")
-                                    )
-                                } else {
-                                    cardValueRow(
-                                        label: L10n.t("无损播放剩余", "ロスレス再生残り"),
-                                        value: "\(playQ.remaining ?? 0) / \(playQ.limit ?? 0)"
-                                    )
-                                }
-                            }
-                            if quota.isVipContributor == true {
-                                Divider().padding(.leading, 16)
-                                HStack(spacing: 10) {
-                                    Image(systemName: "crown.fill")
-                                        .foregroundColor(.orange)
-                                        .frame(width: 22)
-                                    Text(L10n.t("社区 VIP 贡献者", "コミュニティVIP貢献者"))
-                                        .foregroundColor(.orange)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-                            }
-                        }
+                        dailyQuotaCard(quota: quota)
                     }
 
                     if auth.isAuthenticated {
@@ -142,31 +110,34 @@ struct ProfileView: View {
                             } label: {
                                 settingsNavRow(
                                     title: L10n.t("听歌数据报告", "再生レポート"),
-                                    systemImage: "chart.bar.xaxis"
+                                    systemImage: "chart.bar.xaxis",
+                                    iconTint: .accentColor
                                 )
                             }
                             .buttonStyle(.plain)
 
-                            Divider().padding(.leading, 48)
+                            Divider().padding(.leading, 56)
 
                             NavigationLink {
                                 OpenSubsonicView()
                             } label: {
                                 settingsNavRow(
                                     title: L10n.t("OpenSubsonic 第三方接入", "OpenSubsonic 外部連携"),
-                                    systemImage: "server.rack"
+                                    systemImage: "server.rack",
+                                    iconTint: .teal
                                 )
                             }
                             .buttonStyle(.plain)
 
-                            Divider().padding(.leading, 48)
+                            Divider().padding(.leading, 56)
 
                             NavigationLink {
                                 CommunityPoolView()
                             } label: {
                                 settingsNavRow(
                                     title: L10n.t("社区 VIP 共享池", "コミュニティVIP共有プール"),
-                                    systemImage: "person.3.fill"
+                                    systemImage: "person.3.fill",
+                                    iconTint: .orange
                                 )
                             }
                             .buttonStyle(.plain)
@@ -251,11 +222,19 @@ struct ProfileView: View {
                     }
 
                     settingsCard(title: L10n.t("关于", "アプリ情報")) {
-                        cardValueRow(
-                            label: L10n.t("版本", "バージョン"),
-                            value: AppUpdateService.currentDisplayVersion
-                        )
-                        Divider().padding(.leading, 16)
+                        HStack(spacing: 12) {
+                            profileIconBadge(systemImage: "info.circle.fill", tint: .secondary)
+                            Text(L10n.t("版本", "バージョン"))
+                                .foregroundColor(.primary)
+                            Spacer()
+                            Text(AppUpdateService.currentDisplayVersion)
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 46)
+                        Divider().padding(.leading, 56)
                         NavigationLink {
                             AppUpdatesView()
                         } label: {
@@ -276,20 +255,28 @@ struct ProfileView: View {
                                     profileBundle = nil
                                 }
                             } label: {
-                                Text(L10n.t("退出登录", "ログアウト"))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 13)
-                                    .contentShape(Rectangle())
+                                HStack(spacing: 8) {
+                                    Spacer()
+                                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                                        .font(.subheadline.weight(.semibold))
+                                    Text(L10n.t("退出登录", "ログアウト"))
+                                        .font(.body.weight(.medium))
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 13)
+                                .frame(minHeight: 46)
+                                .contentShape(Rectangle())
                             }
                         }
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.top, 12)
+                .padding(.bottom, 20)
             }
-            .background(Color(.systemGroupedBackground))
             .miniPlayerBottomInset()
+            .background(Color(.systemGroupedBackground))
             .navigationTitle(L10n.t("我的", "マイページ"))
             .sheet(isPresented: $showAuthSheet) {
                 AuthSheetView()
@@ -362,7 +349,7 @@ struct ProfileView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let title = title, !title.isEmpty {
                 Text(title)
-                    .font(.footnote)
+                    .font(.footnote.weight(.medium))
                     .foregroundColor(.secondary)
                     .padding(.horizontal, 16)
             }
@@ -370,17 +357,137 @@ struct ProfileView: View {
                 content()
             }
             .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+            )
+        }
+    }
+
+    private func profileIconBadge(systemImage: String, tint: Color) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundColor(tint)
+            .frame(width: 28, height: 28)
+            .background(tint.opacity(0.15))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private func dailyQuotaCard(quota: QuotaDto) -> some View {
+        let dlLimit = max(0, quota.limit ?? 0)
+        let dlRemaining = max(0, min(dlLimit, quota.remaining ?? 0))
+        let dlFraction = dlLimit > 0 ? Double(dlRemaining) / Double(dlLimit) : 0
+        let dlTint: Color = (dlLimit > 0 && dlFraction < 0.2) ? .orange : .accentColor
+
+        return settingsCard(title: L10n.t("每日配额", "1日のクォータ")) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(dlTint)
+                    Text(L10n.t("下载配额", "ダウンロード残り"))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Text("\(quota.remaining ?? 0) / \(quota.limit ?? 0)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(dlTint)
+                        .monospacedDigit()
+                }
+                if dlLimit > 0 {
+                    ProgressView(value: Double(dlRemaining), total: Double(dlLimit))
+                        .tint(dlTint)
+                        .scaleEffect(x: 1, y: 1.25, anchor: .center)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+
+            if let playQ = quota.losslessPlayQuota {
+                Divider().padding(.leading, 16)
+                if playQ.unlimited == true {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform")
+                            .font(.subheadline)
+                            .foregroundColor(.purple)
+                        Text(L10n.t("无损播放", "ロスレス再生"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(.primary)
+                        Spacer()
+                        Text(L10n.t("不限量", "無制限"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.purple)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.purple.opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                } else {
+                    let playLimit = max(0, playQ.limit ?? 0)
+                    let playRemaining = max(0, min(playLimit, playQ.remaining ?? 0))
+                    let playFraction = playLimit > 0 ? Double(playRemaining) / Double(playLimit) : 0
+                    let playTint: Color = (playLimit > 0 && playFraction < 0.2) ? .orange : .purple
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "waveform")
+                                .font(.subheadline)
+                                .foregroundColor(playTint)
+                            Text(L10n.t("无损播放剩余", "ロスレス再生残り"))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundColor(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Text("\(playQ.remaining ?? 0) / \(playQ.limit ?? 0)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(playTint)
+                                .monospacedDigit()
+                        }
+                        if playLimit > 0 {
+                            ProgressView(value: Double(playRemaining), total: Double(playLimit))
+                                .tint(playTint)
+                                .scaleEffect(x: 1, y: 1.25, anchor: .center)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                }
+            }
+
+            if quota.isVipContributor == true {
+                Divider().padding(.leading, 16)
+                HStack(spacing: 10) {
+                    profileIconBadge(systemImage: "crown.fill", tint: .orange)
+                    Text(L10n.t("社区 VIP 贡献者", "コミュニティVIP貢献者"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.orange)
+                    Spacer()
+                    Text(L10n.t("已激活", "有効"))
+                        .font(.caption2.bold())
+                        .foregroundColor(.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.15))
+                        .clipShape(Capsule())
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
         }
     }
 
     private func cardValueRow(label: String, value: String) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             Text(label)
                 .foregroundColor(.primary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Text(value)
                 .foregroundColor(.secondary)
+                .monospacedDigit()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -388,10 +495,16 @@ struct ProfileView: View {
     }
 
     private func cardToggleRow(label: String, isOn: Binding<Bool>) -> some View {
-        Toggle(label, isOn: isOn)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .frame(minHeight: 44)
+        Toggle(isOn: isOn) {
+            Text(label)
+                .foregroundColor(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .tint(.accentColor)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(minHeight: 46)
     }
 
     private func cardPickerRow<SelectionValue: Hashable, Content: View>(
@@ -399,45 +512,76 @@ struct ProfileView: View {
         selection: Binding<SelectionValue>,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        HStack {
+        HStack(alignment: .center, spacing: 10) {
             Text(label)
                 .foregroundColor(.primary)
-            Spacer()
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
+            Spacer(minLength: 6)
             Picker(label, selection: selection, content: content)
                 .labelsHidden()
                 .pickerStyle(.menu)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .frame(minHeight: 44)
+        .padding(.vertical, 8)
+        .frame(minHeight: 46)
     }
 
-    private func settingsNavRow(title: String, systemImage: String) -> some View {
+    private func settingsNavRow(title: String, systemImage: String, iconTint: Color = .accentColor) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .foregroundColor(.accentColor)
-                .frame(width: 22)
+            profileIconBadge(systemImage: systemImage, tint: iconTint)
             Text(title)
                 .foregroundColor(.primary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(Color(.tertiaryLabel))
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(minHeight: 44)
+        .padding(.vertical, 10)
+        .frame(minHeight: 46)
         .contentShape(Rectangle())
     }
 
     private var accountHeaderCard: some View {
-        settingsCard {
+        let isVip = (profileBundle?.quota ?? auth.quota)?.isVipContributor == true
+        return settingsCard {
             if let user = auth.user {
                 HStack(spacing: 14) {
-                    ArtworkImage(urlString: user.avatar, size: 58, cornerRadius: 29)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(user.displayName)
-                            .font(.title3.bold())
+                    ZStack {
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: isVip
+                                        ? [.orange, .yellow, .orange.opacity(0.7)]
+                                        : [.accentColor, .purple],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 2.5
+                            )
+                            .frame(width: 66, height: 66)
+                        ArtworkImage(urlString: user.avatar, size: 58, cornerRadius: 29)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Text(user.displayName)
+                                .font(.title3.bold())
+                                .lineLimit(1)
+                            if isVip {
+                                Image(systemName: "crown.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                            }
+                        }
+                        if let uname = user.username, !uname.isEmpty, uname != user.displayName {
+                            Text("@\(uname)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
                         HStack(spacing: 6) {
                             if let p = user.provider {
                                 PlatformBadge(platform: p)
@@ -445,10 +589,19 @@ struct ProfileView: View {
                             if let lvl = user.trustLevel {
                                 Text("TL\(lvl)")
                                     .font(.caption2.bold())
-                                    .padding(.horizontal, 6)
+                                    .padding(.horizontal, 7)
                                     .padding(.vertical, 2)
-                                    .background(Color.accentColor.opacity(0.15))
+                                    .background(Color.accentColor.opacity(0.16))
                                     .foregroundColor(.accentColor)
+                                    .clipShape(Capsule())
+                            }
+                            if isVip {
+                                Text(L10n.t("VIP 贡献者", "VIP 貢献者"))
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange.opacity(0.16))
+                                    .foregroundColor(.orange)
                                     .clipShape(Capsule())
                             }
                         }
@@ -456,30 +609,46 @@ struct ProfileView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.vertical, 14)
             } else {
                 Button {
                     showAuthSheet = true
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle.badge.plus")
-                            .font(.largeTitle)
-                            .foregroundColor(.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("点击登录 / 注册", "ログイン / 新規登録"))
+                    HStack(spacing: 14) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [.accentColor.opacity(0.28), .purple.opacity(0.20)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 54, height: 54)
+                            Image(systemName: "person.crop.circle.badge.plus")
+                                .font(.title2.weight(.semibold))
+                                .foregroundColor(.accentColor)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(L10n.t("登录 / 注册账号", "ログイン / 新規登録"))
                                 .font(.headline)
                                 .foregroundColor(.primary)
-                            Text(L10n.t("支持本地账号、GitHub、LinuxDo 登录", "ローカルアカウント、GitHub、LinuxDo に対応"))
+                            Text(L10n.t("支持本地账号、GitHub、LinuxDo", "ローカル、GitHub、LinuxDo に対応"))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
-                        Image(systemName: "chevron.right")
+                        Text(L10n.t("登录", "開始"))
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(Color(.tertiaryLabel))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color.accentColor)
+                            .clipShape(Capsule())
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 14)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -512,24 +681,41 @@ private struct ProfileCacheSectionCard: View {
 
     var body: some View {
         let displayStep = Int(sliderValue.rounded())
+        let isUnlimited = displayStep >= 11
+        let limitBytes = Double(displayStep) * 1_073_741_824.0
+        let usedBytes = Double(max(0, streamCache.totalCacheBytes))
         VStack(alignment: .leading, spacing: 6) {
             Text(L10n.t("存储与缓存", "ストレージとキャッシュ"))
-                .font(.footnote)
+                .font(.footnote.weight(.medium))
                 .foregroundColor(.secondary)
                 .padding(.horizontal, 16)
 
             VStack(spacing: 0) {
-                HStack {
-                    Text(L10n.t("流媒体音频缓存", "ストリームキャッシュ"))
-                        .foregroundColor(.primary)
-                    Spacer()
-                    Text("\(streamCache.formattedCacheSize) / \(limitLabel(for: displayStep))")
-                        .foregroundColor(.secondary)
-                        .monospacedDigit()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "externaldrive.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.blue)
+                            .frame(width: 28, height: 28)
+                            .background(Color.blue.opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        Text(L10n.t("流媒体音频缓存", "ストリームキャッシュ"))
+                            .foregroundColor(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Text("\(streamCache.formattedCacheSize) / \(limitLabel(for: displayStep))")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .monospacedDigit()
+                    }
+                    if !isUnlimited && limitBytes > 0 {
+                        ProgressView(value: min(usedBytes, limitBytes), total: limitBytes)
+                            .tint(usedBytes / limitBytes > 0.85 ? .orange : .blue)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .frame(minHeight: 44)
+                .frame(minHeight: 46)
 
                 Divider().padding(.leading, 16)
 
@@ -553,6 +739,7 @@ private struct ProfileCacheSectionCard: View {
                             }
                         }
                     )
+                    .tint(.accentColor)
                     HStack {
                         Text("1 GB")
                         Spacer()
@@ -564,6 +751,7 @@ private struct ProfileCacheSectionCard: View {
                     }
                     .font(.caption2)
                     .foregroundColor(.secondary)
+                    .monospacedDigit()
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -574,16 +762,25 @@ private struct ProfileCacheSectionCard: View {
                     streamCache.clearCache()
                     onCleared()
                 } label: {
-                    Text(L10n.t("清空流媒体缓存", "ストリームキャッシュを消去"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 10) {
+                        Image(systemName: "trash")
+                            .font(.subheadline.weight(.semibold))
+                        Text(L10n.t("清空流媒体缓存", "ストリームキャッシュを消去"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
                 }
             }
             .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+            )
         }
         .onAppear {
             sliderValue = sliderStep(from: settings.streamCacheLimitGB)
@@ -601,9 +798,16 @@ private struct ProfileUpdatesNavRow: View {
     @ObservedObject private var updateService = AppUpdateService.shared
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.green)
+                .frame(width: 28, height: 28)
+                .background(Color.green.opacity(0.15))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             Text(L10n.t("更新信息与日志", "アップデート情報"))
                 .foregroundColor(.primary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if updateService.hasUpdate, let latestTag = updateService.latestRelease?.tagName {
                 Text(L10n.t("新版本 \(latestTag)", "新着 \(latestTag)"))
@@ -620,14 +824,15 @@ private struct ProfileUpdatesNavRow: View {
                 Text(latestTag)
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .monospacedDigit()
             }
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(Color(.tertiaryLabel))
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .frame(minHeight: 44)
+        .padding(.vertical, 10)
+        .frame(minHeight: 46)
         .contentShape(Rectangle())
     }
 }
@@ -652,55 +857,120 @@ struct UserInsightsView: View {
                 .onChange(of: range) { _ in
                     startLoad()
                 }
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
             }
 
             if let errorMessage = errorMessage {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(errorMessage)
-                            .font(.subheadline)
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundColor(.red)
-                        Button(L10n.t("重试", "再試行")) {
-                            startLoad()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(errorMessage)
+                                .font(.subheadline)
+                                .foregroundColor(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button(L10n.t("重试", "再試行")) {
+                                startLoad()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.borderedProminent)
                     }
+                    .padding(.vertical, 4)
                 }
             } else if let data = insights {
-                Section(L10n.t("总览", "概要")) {
-                    LabeledContent(L10n.t("累计播放", "累計再生"), value: L10n.t("\(data.totalPlays ?? 0) 次", "\(data.totalPlays ?? 0) 回"))
-                    LabeledContent(L10n.t("不同曲目", "ユニーク曲数"), value: L10n.t("\(data.uniqueTracksPlayed ?? 0) 首", "\(data.uniqueTracksPlayed ?? 0) 曲"))
-                    LabeledContent(L10n.t("累计下载", "累計ダウンロード"), value: L10n.t("\(data.totalDownloads ?? 0) 次", "\(data.totalDownloads ?? 0) 回"))
-                    if let hours = data.estimatedHours {
-                        LabeledContent(L10n.t("预估听歌时长", "推定再生時間"), value: String(format: "%.1f h", hours))
+                Section {
+                    VStack(spacing: 10) {
+                        let gridCols = [
+                            GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10)
+                        ]
+                        LazyVGrid(columns: gridCols, spacing: 10) {
+                            insightMetricCard(
+                                title: L10n.t("累计播放", "累計再生"),
+                                value: "\(data.totalPlays ?? 0)",
+                                unit: L10n.t("次", "回"),
+                                systemImage: "play.circle.fill",
+                                tint: .accentColor
+                            )
+                            insightMetricCard(
+                                title: L10n.t("不同曲目", "ユニーク曲数"),
+                                value: "\(data.uniqueTracksPlayed ?? 0)",
+                                unit: L10n.t("首", "曲"),
+                                systemImage: "music.note.list",
+                                tint: .purple
+                            )
+                            insightMetricCard(
+                                title: L10n.t("累计下载", "累計保存"),
+                                value: "\(data.totalDownloads ?? 0)",
+                                unit: L10n.t("次", "回"),
+                                systemImage: "arrow.down.circle.fill",
+                                tint: .blue
+                            )
+                            insightMetricCard(
+                                title: L10n.t("预估时长", "推定再生時間"),
+                                value: data.estimatedHours.map { String(format: "%.1f", $0) } ?? "-",
+                                unit: "h",
+                                systemImage: "clock.fill",
+                                tint: .orange
+                            )
+                        }
+
+                        if data.losslessRatio != nil || data.favoritesCount != nil || data.playlistsCount != nil {
+                            HStack(spacing: 8) {
+                                if let ratio = data.losslessRatio {
+                                    insightStatPill(
+                                        label: L10n.t("无损占比", "ロスレス"),
+                                        value: String(format: "%.1f%%", ratio * 100),
+                                        tint: .green
+                                    )
+                                }
+                                if let favs = data.favoritesCount {
+                                    insightStatPill(
+                                        label: L10n.t("收藏", "お気に入り"),
+                                        value: L10n.t("\(favs) 首", "\(favs) 曲"),
+                                        tint: .pink
+                                    )
+                                }
+                                if let pls = data.playlistsCount {
+                                    insightStatPill(
+                                        label: L10n.t("歌单", "リスト"),
+                                        value: "\(pls)",
+                                        tint: .teal
+                                    )
+                                }
+                            }
+                        }
                     }
-                    if let ratio = data.losslessRatio {
-                        LabeledContent(L10n.t("无损占比", "ロスレス比率"), value: String(format: "%.1f%%", ratio * 100))
-                    }
-                    if let favs = data.favoritesCount {
-                        LabeledContent(L10n.t("收藏曲目", "お気に入り"), value: L10n.t("\(favs) 首", "\(favs) 曲"))
-                    }
-                    if let pls = data.playlistsCount {
-                        LabeledContent(L10n.t("歌单数量", "プレイリスト数"), value: "\(pls)")
-                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    .listRowBackground(Color.clear)
+                } header: {
+                    Text(L10n.t("总览", "概要"))
                 }
 
                 if let artists = data.topArtists, !artists.isEmpty {
                     Section(L10n.t("常听歌手", "よく聴くアーティスト")) {
                         ForEach(Array(artists.prefix(10).enumerated()), id: \.offset) { idx, item in
-                            HStack(spacing: 10) {
+                            HStack(spacing: 12) {
                                 Text("\(idx + 1)")
                                     .font(.caption.monospacedDigit().bold())
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 20)
+                                    .foregroundColor(idx < 3 ? .white : .secondary)
+                                    .frame(width: 22, height: 22)
+                                    .background(idx == 0 ? Color.orange : (idx == 1 ? Color.accentColor : (idx == 2 ? Color.purple : Color.secondary.opacity(0.14))))
+                                    .clipShape(Circle())
                                 ArtworkImage(urlString: item.cover, size: 40, cornerRadius: 20)
                                 Text(item.artist)
+                                    .font(.subheadline.weight(.medium))
                                     .lineLimit(1)
                                 Spacer()
                                 Text(L10n.t("\(item.playCount ?? 0) 次", "\(item.playCount ?? 0) 回"))
-                                    .font(.caption)
+                                    .font(.caption.weight(.medium))
                                     .foregroundColor(.secondary)
+                                    .monospacedDigit()
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                 }
@@ -721,20 +991,29 @@ struct UserInsightsView: View {
                 if let breakdown = data.platformBreakdown, !breakdown.isEmpty {
                     Section(L10n.t("平台分布", "プラットフォーム内訳")) {
                         ForEach(Array(breakdown.enumerated()), id: \.offset) { _, item in
-                            VStack(alignment: .leading, spacing: 4) {
+                            let share = item.share.map { min(1.0, max(0.0, $0)) }
+                            VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     Text(MusicPlatform.label(for: item.platform))
-                                        .font(.subheadline.weight(.medium))
+                                        .font(.subheadline.weight(.semibold))
                                     Spacer()
+                                    if let share = share {
+                                        Text(String(format: "%.0f%%", share * 100))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundColor(.accentColor)
+                                            .monospacedDigit()
+                                    }
                                     Text(L10n.t("播放 \(item.plays ?? 0) · 下载 \(item.downloads ?? 0)", "再生 \(item.plays ?? 0) · 保存 \(item.downloads ?? 0)"))
                                         .font(.caption)
                                         .foregroundColor(.secondary)
+                                        .monospacedDigit()
                                 }
-                                if let share = item.share {
-                                    ProgressView(value: min(1.0, max(0.0, share)))
+                                if let share = share {
+                                    ProgressView(value: share)
+                                        .tint(.accentColor)
                                 }
                             }
-                            .padding(.vertical, 2)
+                            .padding(.vertical, 3)
                         }
                     }
                 }
@@ -769,6 +1048,69 @@ struct UserInsightsView: View {
             isLoading = false
         }
         .task { await load() }
+    }
+
+    private func insightMetricCard(
+        title: String,
+        value: String,
+        unit: String,
+        systemImage: String,
+        tint: Color
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(tint)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(value)
+                    .font(.title2.bold())
+                    .foregroundColor(.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(unit)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.05), lineWidth: 0.5)
+        )
+    }
+
+    private func insightStatPill(label: String, value: String, tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.subheadline.bold())
+                .foregroundColor(tint)
+                .monospacedDigit()
+                .lineLimit(1)
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 6)
+        .background(Color(.secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(tint.opacity(0.22), lineWidth: 0.75)
+        )
     }
 
     private func startLoad() {
@@ -952,46 +1294,132 @@ struct CommunityPoolView: View {
 
             if let pool = pool {
                 Section(L10n.t("共享池概况", "共有プールの状況")) {
-                    LabeledContent(L10n.t("可用 VIP 账号总计", "有効なVIPアカウント総数"), value: "\(pool.total ?? 0)")
-                    if let map = pool.platforms {
-                        ForEach(map.keys.sorted(), id: \.self) { k in
-                            LabeledContent(MusicPlatform.label(for: k), value: "\(map[k] ?? 0)")
-                        }
-                    }
-                    if let scarcityList = pool.scarcity?.platforms, !scarcityList.isEmpty {
-                        ForEach(scarcityList) { item in
-                            HStack {
-                                Text(item.name ?? MusicPlatform.label(for: item.platform))
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center, spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [.accentColor.opacity(0.28), .purple.opacity(0.22)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .frame(width: 48, height: 48)
+                                Image(systemName: "person.3.fill")
+                                    .font(.headline)
+                                    .foregroundColor(.accentColor)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L10n.t("可用 VIP 账号总计", "有効なVIPアカウント総数"))
                                     .font(.caption.weight(.medium))
-                                Spacer()
-                                if let badge = item.badge, !badge.isEmpty {
-                                    Text(badge)
-                                        .font(.caption2)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background((item.recommended == true || item.urgent == true ? Color.orange : Color.accentColor).opacity(0.16))
-                                        .foregroundColor(item.recommended == true || item.urgent == true ? .orange : .accentColor)
-                                        .clipShape(Capsule())
+                                    .foregroundColor(.secondary)
+                                Text("\(pool.total ?? 0)")
+                                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                                    .foregroundColor(.primary)
+                                    .monospacedDigit()
+                            }
+                            Spacer()
+                            HStack(spacing: 4) {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 7, height: 7)
+                                Text(L10n.t("在线", "稼働中"))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundColor(.green)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.14))
+                            .clipShape(Capsule())
+                        }
+
+                        if let map = pool.platforms, !map.isEmpty {
+                            HStack(spacing: 8) {
+                                ForEach(map.keys.sorted(), id: \.self) { k in
+                                    VStack(spacing: 2) {
+                                        Text("\(map[k] ?? 0)")
+                                            .font(.headline.bold())
+                                            .foregroundColor(.primary)
+                                            .monospacedDigit()
+                                        Text(MusicPlatform.label(for: k))
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 6)
+                                    .background(Color.primary.opacity(0.05))
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
+                        }
+
+                        if let scarcityList = pool.scarcity?.platforms, !scarcityList.isEmpty {
+                            VStack(spacing: 6) {
+                                ForEach(scarcityList) { item in
+                                    let isUrgent = item.recommended == true || item.urgent == true
+                                    HStack(spacing: 8) {
+                                        Image(systemName: isUrgent ? "bolt.fill" : "sparkles")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundColor(isUrgent ? .orange : .accentColor)
+                                        Text(item.name ?? MusicPlatform.label(for: item.platform))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundColor(.primary)
+                                        Spacer()
+                                        if let badge = item.badge, !badge.isEmpty {
+                                            Text(badge)
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background((isUrgent ? Color.orange : Color.accentColor).opacity(0.16))
+                                                .foregroundColor(isUrgent ? .orange : .accentColor)
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background((isUrgent ? Color.orange : Color.accentColor).opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                             }
                         }
                     }
+                    .padding(.vertical, 6)
                 }
             }
 
             if let h = myHealth {
                 Section(L10n.t("我的贡献", "自分の貢献")) {
-                    LabeledContent(L10n.t("活跃贡献账号", "有効な貢献アカウント"), value: "\(h.activeCount ?? 0) / \(h.totalAccounts ?? 0)")
-                    LabeledContent(L10n.t("贡献天数", "貢献日数"), value: L10n.t("\(h.contributedDays ?? 0) 天", "\(h.contributedDays ?? 0) 日"))
-                    if let totalContrib = h.totalContributions {
-                        LabeledContent(L10n.t("累计贡献次数", "累計貢献回数"), value: "\(totalContrib)")
+                    HStack(spacing: 8) {
+                        contributionPill(
+                            label: L10n.t("活跃账号", "有効アカウント"),
+                            value: "\(h.activeCount ?? 0)/\(h.totalAccounts ?? 0)",
+                            tint: .green
+                        )
+                        contributionPill(
+                            label: L10n.t("贡献天数", "貢献日数"),
+                            value: L10n.t("\(h.contributedDays ?? 0)天", "\(h.contributedDays ?? 0)日"),
+                            tint: .orange
+                        )
+                        if let totalContrib = h.totalContributions {
+                            contributionPill(
+                                label: L10n.t("累计贡献", "累計貢献"),
+                                value: "\(totalContrib)",
+                                tint: .accentColor
+                            )
+                        }
                     }
+                    .padding(.vertical, 4)
                     if let accounts = h.accounts, !accounts.isEmpty {
                         ForEach(accounts) { acc in
-                            HStack {
+                            HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("\(acc.platformName ?? MusicPlatform.label(for: acc.platform)) · \(acc.accountLabel ?? acc.accountId)")
                                         .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
                                     if let lvl = acc.vipLevel, !lvl.isEmpty {
                                         Text(lvl)
                                             .font(.caption2)
@@ -999,9 +1427,14 @@ struct CommunityPoolView: View {
                                     }
                                 }
                                 Spacer()
-                                Text(acc.isActive == true ? L10n.t("在线", "有効") : (acc.status ?? L10n.t("离线", "無効")))
+                                let active = acc.isActive == true
+                                Text(active ? L10n.t("在线", "有効") : (acc.status ?? L10n.t("离线", "無効")))
                                     .font(.caption2.bold())
-                                    .foregroundColor(acc.isActive == true ? .green : .orange)
+                                    .foregroundColor(active ? .green : .orange)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background((active ? Color.green : Color.orange).opacity(0.15))
+                                    .clipShape(Capsule())
                             }
                         }
                     }
@@ -1012,26 +1445,68 @@ struct CommunityPoolView: View {
                 Text(L10n.t("QQ 与酷狗支持直接拉起原生确认登录页；网易云与微信因官方防钓鱼限制，将自动保存高清二维码到相册并打开扫一扫（选相册识别即可）。", "QQとKugouはアプリのネイティブ確認画面を直接起動します。網易雲とWeChatは公式仕様により、QR画像を写真に自動保存してスキャナーを起動します（アルバムから選択して承認）。"))
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 2)
 
-                oneTapButton(platform: "qqmusic", title: L10n.t("QQ 音乐 (QQ 快捷确认登录)", "QQ音楽 (QQアプリで確認ログイン)"), systemImage: "message.circle.fill", tint: .blue)
-                oneTapButton(platform: "neteasemusic", title: L10n.t("网易云音乐 (保存二维码并扫一扫)", "網易雲音楽 (QR保存してスキャン)"), systemImage: "record.circle.fill", tint: .red)
-                oneTapButton(platform: "kugou", title: L10n.t("酷狗音乐 (App 快捷确认登录)", "Kugou (アプリで確認ログイン)"), systemImage: "headphones.circle.fill", tint: .cyan)
-                oneTapButton(platform: "qqmusic_wx", title: L10n.t("QQ 音乐 (保存二维码并微信扫一扫)", "QQ音楽 (QR保存してWeChatスキャン)"), systemImage: "bubble.left.and.bubble.right.fill", tint: .green)
+                oneTapButton(
+                    platform: "qqmusic",
+                    title: L10n.t("QQ 音乐", "QQ音楽"),
+                    subtitle: L10n.t("原生确认", "ネイティブ確認"),
+                    systemImage: "message.circle.fill",
+                    tint: .blue
+                )
+                oneTapButton(
+                    platform: "neteasemusic",
+                    title: L10n.t("网易云音乐", "網易雲音楽"),
+                    subtitle: L10n.t("保存二维码+扫一扫", "QR自動保存+スキャン"),
+                    systemImage: "record.circle.fill",
+                    tint: .red
+                )
+                oneTapButton(
+                    platform: "kugou",
+                    title: L10n.t("酷狗音乐", "Kugou"),
+                    subtitle: L10n.t("原生确认", "ネイティブ確認"),
+                    systemImage: "headphones.circle.fill",
+                    tint: .cyan
+                )
+                oneTapButton(
+                    platform: "qqmusic_wx",
+                    title: L10n.t("QQ 音乐 (微信)", "QQ音楽 (WeChat)"),
+                    subtitle: L10n.t("保存二维码+扫一扫", "QR自動保存+スキャン"),
+                    systemImage: "bubble.left.and.bubble.right.fill",
+                    tint: .green
+                )
 
                 if let qrStatusText = qrStatusText {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .center, spacing: 10) {
                         if pollTask != nil {
                             ProgressView()
+                                .controlSize(.small)
+                                .tint(.accentColor)
+                        } else {
+                            Image(systemName: "info.circle.fill")
+                                .foregroundColor(.accentColor)
                         }
                         Text(qrStatusText)
-                            .font(.caption)
-                            .foregroundColor(.accentColor)
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.accentColor.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.accentColor.opacity(0.25), lineWidth: 0.75)
+                    )
+                    .padding(.vertical, 2)
                 }
 
                 if activeQrSession != nil || extractedQrURL != nil {
-                    HStack(spacing: 12) {
-                        Button(L10n.t("重新跳转授权", "もう一度アプリを開く")) {
+                    HStack(spacing: 8) {
+                        Button {
                             guard !isCreatingQr, let plat = activeQrPlatform else { return }
                             let uiImage = activeQrUIImage
                             let qrURL = extractedQrURL
@@ -1040,14 +1515,26 @@ struct CommunityPoolView: View {
                                 guard isViewVisible else { return }
                                 applyLaunchResult(result)
                             }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise")
+                                Text(L10n.t("重新跳转", "もう一度開く"))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.accentColor)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .padding(.horizontal, 6)
+                            .background(Color.accentColor.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
-                        .font(.caption)
                         .buttonStyle(.borderless)
                         .disabled(isCreatingQr)
 
                         if let uiImage = activeQrUIImage {
-                            Spacer()
-                            Button(L10n.t("保存二维码", "QR保存")) {
+                            Button {
                                 Task {
                                     let saved = await saveQRImageToPhotos(uiImage)
                                     guard isViewVisible else { return }
@@ -1055,21 +1542,47 @@ struct CommunityPoolView: View {
                                         ? L10n.t("已保存高清二维码到相册", "高画質QRコードを写真に保存しました")
                                         : L10n.t("保存失败，请在系统设置中允许写入相册权限", "保存できませんでした。設定で写真への追加権限を許可してください")
                                 }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "square.and.arrow.down")
+                                    Text(L10n.t("保存二维码", "QR保存"))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .padding(.horizontal, 6)
+                                .background(Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
-                            .font(.caption)
                             .buttonStyle(.borderless)
                         }
 
                         if let qrURL = extractedQrURL {
-                            Spacer()
-                            Button(L10n.t("复制链接", "リンクコピー")) {
+                            Button {
                                 UIPasteboard.general.string = qrURL
                                 statusMessage = L10n.t("已复制授权链接", "認証リンクをコピーしました")
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "doc.on.doc")
+                                    Text(L10n.t("复制链接", "リンクコピー"))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.primary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .padding(.horizontal, 6)
+                                .background(Color.primary.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
-                            .font(.caption)
                             .buttonStyle(.borderless)
                         }
                     }
+                    .padding(.vertical, 2)
                 }
 
                 if let uiImage = activeQrUIImage {
@@ -1161,26 +1674,62 @@ struct CommunityPoolView: View {
         }
     }
 
-    private func oneTapButton(platform: String, title: String, systemImage: String, tint: Color) -> some View {
+    private func contributionPill(label: String, value: String, tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.headline.bold())
+                .foregroundColor(tint)
+                .monospacedDigit()
+            Text(label)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(tint.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private func oneTapButton(
+        platform: String,
+        title: String,
+        subtitle: String,
+        systemImage: String,
+        tint: Color
+    ) -> some View {
         Button {
             startOneTapLogin(platform: platform)
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(tint)
-                    .font(.title3)
-                    .frame(width: 24, alignment: .center)
-                Text(title)
-                    .font(.subheadline.weight(.medium))
+                    .frame(width: 34, height: 34)
+                    .background(tint.opacity(0.16))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(tint)
+                        .lineLimit(1)
+                }
                 Spacer()
                 if isCreatingQr && activeQrPlatform == platform {
                     ProgressView()
+                        .controlSize(.small)
                 } else {
                     Image(systemName: "arrow.up.forward.app")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                        .font(.subheadline)
+                        .foregroundColor(Color(.tertiaryLabel))
                 }
             }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
         }
         .disabled(isCreatingQr)
     }
@@ -1539,27 +2088,44 @@ struct AppUpdatesView: View {
         List {
             if updateService.maintenanceEnabled {
                 Section(L10n.t("服务维护公告", "メンテナンスのお知らせ")) {
-                    Text(
-                        updateService.maintenanceMessage
-                            ?? L10n.t("服务端正在维护中，部分功能可能暂时不可用。", "現在サーバーメンテナンス中のため、一部機能が利用できない場合があります。")
-                    )
-                    .font(.subheadline)
-                    .foregroundColor(.orange)
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                            .padding(.top, 2)
+                        Text(
+                            updateService.maintenanceMessage
+                                ?? L10n.t("服务端正在维护中，部分功能可能暂时不可用。", "現在サーバーメンテナンス中のため、一部機能が利用できない場合があります。")
+                        )
+                        .font(.subheadline)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
                 }
             }
 
             Section(L10n.t("版本状态", "バージョン状態")) {
                 LabeledContent(L10n.t("当前版本", "現在のバージョン"), value: AppUpdateService.currentDisplayVersion)
+                    .monospacedDigit()
                 LabeledContent(
                     L10n.t("最新版本", "最新バージョン"),
                     value: updateService.latestRelease?.tagName ?? "-"
                 )
-                LabeledContent(
-                    L10n.t("状态", "ステータス"),
-                    value: updateService.hasUpdate
-                        ? L10n.t("有新版本可用", "新しいバージョンがあります")
-                        : L10n.t("当前已是最新版本", "最新バージョンを使用中です")
-                )
+                .monospacedDigit()
+                HStack {
+                    Text(L10n.t("状态", "ステータス"))
+                    Spacer()
+                    let hasUpdate = updateService.hasUpdate
+                    Text(hasUpdate
+                        ? L10n.t("有新版本可用", "新バージョンあり")
+                        : L10n.t("当前已是最新版本", "最新バージョン"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(hasUpdate ? .green : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background((hasUpdate ? Color.green : Color.secondary).opacity(0.15))
+                        .clipShape(Capsule())
+                }
 
                 if let tfURL = updateService.testFlightURL {
                     Button {
@@ -1569,6 +2135,7 @@ struct AppUpdatesView: View {
                             L10n.t("通过 TestFlight 更新", "TestFlight で更新"),
                             systemImage: "paperplane.fill"
                         )
+                        .font(.subheadline.weight(.semibold))
                     }
                 }
 
@@ -1581,6 +2148,7 @@ struct AppUpdatesView: View {
                             L10n.t("下载最新 IPA / 前往发布页", "最新 IPA をダウンロード / リリースを開く"),
                             systemImage: "arrow.down.circle.fill"
                         )
+                        .font(.subheadline.weight(.semibold))
                     }
                 }
 
