@@ -62,6 +62,7 @@ struct ArtworkImage: View {
     let urlString: String?
     var size: CGFloat = 52
     var cornerRadius: CGFloat = 8
+    var borderOpacity: Double = 0.08
 
     @Environment(\.displayScale) private var displayScale
     @State private var loadedImage: UIImage?
@@ -91,6 +92,10 @@ struct ArtworkImage: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(borderOpacity), lineWidth: 0.5)
+        )
         .task(id: cacheTaskKey) {
             let key = cacheTaskKey
             let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -181,6 +186,10 @@ struct FlexibleArtworkImage: View {
             }
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
         .task(id: cacheTaskKey) {
             let key = cacheTaskKey
             let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -221,11 +230,21 @@ struct QualityBadge: View {
     var body: some View {
         Text(text.uppercased())
             .font(.system(size: 10, weight: .bold, design: .rounded))
+            .lineLimit(1)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(badgeColor.opacity(0.16))
+            .background(badgeColor.opacity(isVip ? 0.18 : 0.16))
             .foregroundColor(badgeColor)
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(isVip ? badgeColor.opacity(0.30) : Color.clear, lineWidth: 0.5)
+            )
+            .fixedSize()
+    }
+
+    private var isVip: Bool {
+        text.lowercased() == "vip"
     }
 
     private var badgeColor: Color {
@@ -236,6 +255,8 @@ struct QualityBadge: View {
             return .purple
         case "sq", "flac":
             return .accentColor
+        case "vip":
+            return Color(red: 0.96, green: 0.72, blue: 0.20)
         default:
             return .secondary
         }
@@ -248,11 +269,13 @@ struct PlatformBadge: View {
     var body: some View {
         Text(MusicPlatform.label(for: platform))
             .font(.system(size: 10, weight: .medium))
+            .lineLimit(1)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
             .background(Color.secondary.opacity(0.14))
             .foregroundColor(.secondary)
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .fixedSize()
     }
 }
 
@@ -265,6 +288,7 @@ private struct TrackRowDownloadedBadge: View {
             Image(systemName: "arrow.down.circle.fill")
                 .font(.caption2)
                 .foregroundColor(.green)
+                .fixedSize()
         }
     }
 }
@@ -284,6 +308,7 @@ private struct TrackRowTrailingActionView: View {
             ProgressView(value: progress)
                 .progressViewStyle(.circular)
                 .frame(width: 22, height: 22)
+                .frame(width: 40, height: 40)
         } else {
             Menu {
                 Button {
@@ -335,9 +360,10 @@ private struct TrackRowTrailingActionView: View {
                 Image(systemName: "ellipsis")
                     .font(.body)
                     .foregroundColor(.secondary)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
     }
 }
@@ -362,12 +388,12 @@ struct TrackRowView: View {
                         Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
                             .font(.caption.weight(.bold))
                             .foregroundColor(.accentColor)
-                            .frame(width: 24, alignment: .center)
+                            .frame(width: 26, alignment: .center)
                     } else {
                         Text("\(index + 1)")
                             .font(.subheadline.monospacedDigit().weight(.semibold))
                             .foregroundColor(.secondary)
-                            .frame(width: 24, alignment: .center)
+                            .frame(width: 26, alignment: .center)
                     }
                 }
 
@@ -379,22 +405,27 @@ struct TrackRowView: View {
                             .font(.body.weight(isCurrent ? .semibold : .regular))
                             .foregroundColor(isCurrent ? .accentColor : .primary)
                             .lineLimit(1)
+                            .layoutPriority(1)
                         if track.isVip == true {
                             QualityBadge(text: "VIP")
+                                .fixedSize()
                         }
                         TrackRowDownloadedBadge(track: track)
+                            .fixedSize()
                     }
 
                     HStack(spacing: 6) {
                         PlatformBadge(platform: track.platform)
+                            .fixedSize()
                         Text(track.displayArtist)
                             .font(.caption)
                             .foregroundColor(.secondary)
                             .lineLimit(1)
+                            .layoutPriority(1)
                         if let album = track.album, !album.isEmpty {
                             Text("· \(album)")
                                 .font(.caption)
-                                .foregroundColor(.secondary.opacity(0.8))
+                                .foregroundColor(.secondary.opacity(0.75))
                                 .lineLimit(1)
                         }
                     }
@@ -408,11 +439,15 @@ struct TrackRowView: View {
                     onAddToPlaylist: onAddToPlaylist
                 )
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isCurrent ? Color.accentColor.opacity(0.08) : Color.clear)
+                    .fill(isCurrent ? Color.accentColor.opacity(0.11) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isCurrent ? Color.accentColor.opacity(0.24) : Color.clear, lineWidth: 0.5)
             )
             .contentShape(Rectangle())
         }
@@ -432,15 +467,15 @@ private struct MiniPlayerProgressBar: View {
                 Rectangle()
                     .fill(Color.secondary.opacity(0.16))
                 Rectangle()
-                    .fill(Color.accentColor.opacity(0.28))
+                    .fill(Color.accentColor.opacity(0.32))
                     .frame(width: geo.size.width * bufferedPct)
                 Rectangle()
                     .fill(Color.accentColor)
                     .frame(width: geo.size.width * playedPct)
             }
-            .frame(height: 2.5)
+            .frame(height: 3)
         }
-        .frame(height: 2.5)
+        .frame(height: 3)
     }
 }
 
@@ -468,7 +503,9 @@ private struct MiniPlayerTitleView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .lineLimit(1)
+                    .layoutPriority(1)
                 QualityBadge(text: activeQuality)
+                    .fixedSize()
             }
         }
     }
@@ -483,8 +520,8 @@ struct MiniPlayerBar: View {
             VStack(spacing: 0) {
                 MiniPlayerProgressBar()
 
-                HStack(spacing: 12) {
-                    ArtworkImage(urlString: track.cover, size: 42, cornerRadius: 8)
+                HStack(spacing: 10) {
+                    ArtworkImage(urlString: track.cover, size: 42, cornerRadius: 8, borderOpacity: 0.12)
 
                     MiniPlayerTitleView(
                         track: track,
@@ -492,41 +529,52 @@ struct MiniPlayerBar: View {
                         activeQuality: player.activeQuality
                     )
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
-                    if player.isLoading || player.isBuffering {
-                        ProgressView()
-                            .frame(width: 34, height: 34)
-                    } else {
+                    HStack(spacing: 2) {
+                        if player.isLoading || player.isBuffering {
+                            ProgressView()
+                                .frame(width: 38, height: 38)
+                        } else {
+                            Button {
+                                player.togglePlayPause()
+                            } label: {
+                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundColor(.primary)
+                                    .frame(width: 38, height: 38)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         Button {
-                            player.togglePlayPause()
+                            player.next()
                         } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.title3)
-                                .frame(width: 34, height: 34)
+                            Image(systemName: "forward.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .frame(width: 38, height: 38)
                                 .contentShape(Rectangle())
                         }
-                    }
-
-                    Button {
-                        player.next()
-                    } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.body)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 9)
             }
-            .background(.ultraThinMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background {
+                ZStack {
+                    Color(.secondarySystemBackground).opacity(0.26)
+                    Rectangle().fill(.ultraThinMaterial)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
             )
-            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+            .shadow(color: .black.opacity(0.26), radius: 14, y: 6)
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
             .contentShape(Rectangle())
@@ -577,11 +625,13 @@ struct AddToPlaylistSheet: View {
                         Button {
                             add(to: playlist)
                         } label: {
-                            HStack {
+                            HStack(spacing: 12) {
                                 ArtworkImage(urlString: playlist.cover, size: 44, cornerRadius: 6)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name)
                                         .font(.body.weight(.medium))
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
                                     Text(L10n.t("\(playlist.trackCount ?? 0) 首", "\(playlist.trackCount ?? 0) 曲"))
                                         .font(.caption)
                                         .foregroundColor(.secondary)

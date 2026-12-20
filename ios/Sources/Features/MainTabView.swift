@@ -75,7 +75,7 @@ private struct MiniPlayerInsetHost: View {
     var body: some View {
         if player.currentTrack != nil {
             MiniPlayerBar(showFullPlayer: $showFullPlayer)
-                .padding(.bottom, 58)
+                .padding(.bottom, 51)
         }
     }
 }
