@@ -182,8 +182,8 @@ struct ListenRoomView: View {
                     }
                 }
             }
-            .onChange(of: roomClient.chatMessages.count) { count in
-                guard count > 0, roomClient.isConnected else { return }
+            .onChange(of: roomClient.chatMessages.last?.id) { lastId in
+                guard lastId != nil, roomClient.isConnected else { return }
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("listen-room-chat-input", anchor: .bottom)
                 }
