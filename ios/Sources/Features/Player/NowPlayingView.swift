@@ -3,31 +3,31 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var downloads: DownloadManager
-    @EnvironmentObject private var settings: AppSettings
 
     @State private var showLyrics = false
     @State private var showQueueSheet = false
     @State private var showQualitySheet = false
-    @State private var showSwitchSourceSheet = false
-    @State private var showCommentsSheet = false
-    @State private var showPlaylistSheet = false
+    @State private var switchSourceTrack: TrackDto?
+    @State private var commentsSheetTrack: TrackDto?
+    @State private var playlistSheetTrack: TrackDto?
 
     var body: some View {
         VStack(spacing: 12) {
-            Capsule()
-                .fill(Color.white.opacity(0.32))
-                .frame(width: 36, height: 4)
-                .padding(.top, 2)
+            VStack(spacing: 6) {
+                Capsule()
+                    .fill(Color.white.opacity(0.32))
+                    .frame(width: 36, height: 4)
+                    .padding(.top, 2)
 
-            topBar
+                topBar
+            }
+            .contentShape(Rectangle())
+            .gesture(dismissSwipeGesture)
 
             if let track = player.currentTrack {
                 if showLyrics {
                     NowPlayingLyricsContainer(
                         lyrics: player.lyrics,
-                        showTranslated: settings.showTranslatedLyrics,
                         onTapLine: { player.seek(to: $0) }
                     )
                 } else {
@@ -57,24 +57,26 @@ struct NowPlayingView: View {
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueueSheet) {
             PlayQueueSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showQualitySheet) {
             QualitySelectorSheet()
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showSwitchSourceSheet) {
-            if let track = player.currentTrack {
-                SwitchSourceSheet(track: track)
-            }
+        .sheet(item: $switchSourceTrack) { track in
+            SwitchSourceSheet(track: track)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showCommentsSheet) {
-            if let track = player.currentTrack {
-                TrackCommentsSheet(track: track)
-            }
+        .sheet(item: $commentsSheetTrack) { track in
+            TrackCommentsSheet(track: track)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showPlaylistSheet) {
-            if let track = player.currentTrack {
-                AddToPlaylistSheet(track: track)
-            }
+        .sheet(item: $playlistSheetTrack) { track in
+            AddToPlaylistSheet(track: track)
         }
     }
 
@@ -153,8 +155,6 @@ struct NowPlayingView: View {
                     .contentShape(Rectangle())
             }
         }
-        .contentShape(Rectangle())
-        .gesture(dismissSwipeGesture)
     }
 
     private func artworkSection(track: TrackDto) -> some View {
@@ -203,14 +203,7 @@ struct NowPlayingView: View {
                 }
             }
             Spacer()
-            Button {
-                Task { await auth.toggleFavorite(track) }
-            } label: {
-                Image(systemName: auth.isFavorite(track) ? "heart.fill" : "heart")
-                    .font(.title2)
-                    .foregroundColor(auth.isFavorite(track) ? .red : .white.opacity(0.85))
-                    .frame(width: 40, height: 40)
-            }
+            NowPlayingFavoriteButton(track: track)
         }
     }
 
@@ -287,54 +280,45 @@ struct NowPlayingView: View {
     }
 
     private func bottomActionsBar(track: TrackDto) -> some View {
-        let dlProgress = downloads.activeProgress[track.effectiveTrackKey]
-        let isDownloaded = downloads.localFile(for: track) != nil
-        let dlTitle: String = {
-            if let p = dlProgress {
-                return "\(Int(p * 100))%"
-            }
-            return isDownloaded ? L10n.t("已下载", "保存済") : L10n.t("下载", "保存")
-        }()
-        let dlIcon = isDownloaded ? "checkmark.circle.fill" : (dlProgress != nil ? "arrow.down.circle.dotted" : "arrow.down.circle")
-
-        return HStack(spacing: 4) {
-            bottomActionButton(
+        HStack(spacing: 4) {
+            NowPlayingActionButton(
                 title: player.activeQuality.uppercased(),
                 systemImage: "hifispeaker"
             ) {
                 showQualitySheet = true
             }
-            bottomActionButton(
+            NowPlayingActionButton(
                 title: L10n.t("换源", "音源切替"),
                 systemImage: "arrow.triangle.2.circlepath"
             ) {
-                showSwitchSourceSheet = true
+                switchSourceTrack = track
             }
-            bottomActionButton(
-                title: dlTitle,
-                systemImage: dlIcon
-            ) {
-                downloads.startDownload(track: track, quality: settings.preferredDownloadQuality)
-            }
-            bottomActionButton(
+            NowPlayingDownloadButton(track: track)
+            NowPlayingActionButton(
                 title: L10n.t("评论", "コメント"),
                 systemImage: "text.bubble"
             ) {
-                showCommentsSheet = true
+                commentsSheetTrack = track
             }
-            bottomActionButton(
+            NowPlayingActionButton(
                 title: L10n.t("歌单", "リスト"),
                 systemImage: "folder.badge.plus"
             ) {
-                showPlaylistSheet = true
+                playlistSheetTrack = track
             }
         }
         .foregroundColor(.white.opacity(0.85))
         .padding(.top, 2)
         .padding(.bottom, 8)
     }
+}
 
-    private func bottomActionButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+private struct NowPlayingActionButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: systemImage)
@@ -347,6 +331,47 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
+        }
+    }
+}
+
+private struct NowPlayingFavoriteButton: View {
+    let track: TrackDto
+    @EnvironmentObject private var auth: AuthStore
+
+    var body: some View {
+        Button {
+            Task { await auth.toggleFavorite(track) }
+        } label: {
+            Image(systemName: auth.isFavorite(track) ? "heart.fill" : "heart")
+                .font(.title2)
+                .foregroundColor(auth.isFavorite(track) ? .red : .white.opacity(0.85))
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+private struct NowPlayingDownloadButton: View {
+    let track: TrackDto
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        let dlProgress = downloads.activeProgress[track.effectiveTrackKey]
+        let isDownloaded = downloads.localFile(for: track) != nil
+        let dlTitle: String = {
+            if let p = dlProgress {
+                return "\(Int(p * 100))%"
+            }
+            return isDownloaded ? L10n.t("已下载", "保存済") : L10n.t("下载", "保存")
+        }()
+        let dlIcon = isDownloaded
+            ? "checkmark.circle.fill"
+            : (dlProgress != nil ? "arrow.down.circle.dotted" : "arrow.down.circle")
+
+        NowPlayingActionButton(title: dlTitle, systemImage: dlIcon) {
+            downloads.startDownload(track: track, quality: settings.preferredDownloadQuality)
         }
     }
 }
@@ -388,12 +413,21 @@ private struct NowPlayingBackgroundView: View {
         .ignoresSafeArea()
         .task(id: normalizedKey) {
             let key = normalizedKey
-            if let cached = ImageCache.shared.cachedBlurredBackground(urlString: coverURL) {
-                blurredImage = cached
-                loadedKey = key
+            guard !key.isEmpty else {
+                if blurredImage != nil || loadedKey != key {
+                    blurredImage = nil
+                    loadedKey = key
+                }
                 return
             }
-            let bg = await ImageCache.shared.loadBlurredBackground(urlString: coverURL)
+            if let cached = ImageCache.shared.cachedBlurredBackground(urlString: key) {
+                if loadedKey != key || blurredImage !== cached {
+                    blurredImage = cached
+                    loadedKey = key
+                }
+                return
+            }
+            let bg = await ImageCache.shared.loadBlurredBackground(urlString: key)
             if !Task.isCancelled {
                 blurredImage = bg
                 loadedKey = key
@@ -409,18 +443,24 @@ private struct NowPlayingProgressSection: View {
     @ObservedObject private var progress = PlaybackProgressStore.shared
     @State private var isDraggingSlider = false
     @State private var sliderValue: Double = 0
+    @State private var pendingSeekTarget: Double?
+    @State private var pendingSeekClearTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 6) {
+            let hasDuration = progress.duration > 0
             let maxVal = max(progress.duration, 1)
-            let shownTime = isDraggingSlider ? sliderValue : min(progress.currentTime, maxVal)
-            let playedPct = min(1, max(0, shownTime / maxVal))
-            let bufferedPct = min(1, max(playedPct, progress.bufferedTime / maxVal))
-            let cachePct = min(1, max(bufferedPct, progress.cacheDownloadProgress))
+            let shownTime = isDraggingSlider
+                ? sliderValue
+                : min(pendingSeekTarget ?? progress.currentTime, maxVal)
+            let playedPct = hasDuration ? min(1, max(0, shownTime / maxVal)) : 0
+            let bufferedPct = hasDuration ? min(1, max(playedPct, progress.bufferedTime / maxVal)) : 0
+            let cachePct = hasDuration ? min(1, max(bufferedPct, progress.cacheDownloadProgress)) : 0
 
             GeometryReader { geo in
                 let w = max(geo.size.width, 1)
                 let barHeight: CGFloat = isDraggingSlider ? 8 : 4
+                let thumbSize: CGFloat = isDraggingSlider ? 16 : 10
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(Color.white.opacity(0.18))
@@ -438,25 +478,39 @@ private struct NowPlayingProgressSection: View {
                         .frame(width: w * playedPct, height: barHeight)
                     Circle()
                         .fill(Color.white)
-                        .frame(width: isDraggingSlider ? 16 : 10, height: isDraggingSlider ? 16 : 10)
+                        .frame(width: thumbSize, height: thumbSize)
                         .shadow(color: .black.opacity(0.35), radius: 3)
-                        .offset(x: max(0, min(w - (isDraggingSlider ? 16 : 10), w * playedPct - (isDraggingSlider ? 8 : 5))))
+                        .offset(x: max(0, min(w - thumbSize, w * playedPct - thumbSize / 2)))
                 }
                 .frame(height: 24)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
+                            guard hasDuration else { return }
+                            pendingSeekClearTask?.cancel()
+                            pendingSeekTarget = nil
                             isDraggingSlider = true
                             let ratio = min(1, max(0, value.location.x / w))
                             sliderValue = ratio * maxVal
                         }
                         .onEnded { value in
+                            guard hasDuration else {
+                                isDraggingSlider = false
+                                return
+                            }
                             let ratio = min(1, max(0, value.location.x / w))
                             let target = ratio * maxVal
                             sliderValue = target
-                            onSeek(target)
+                            pendingSeekTarget = target
                             isDraggingSlider = false
+                            onSeek(target)
+                            pendingSeekClearTask?.cancel()
+                            pendingSeekClearTask = Task {
+                                try? await Task.sleep(nanoseconds: 800_000_000)
+                                guard !Task.isCancelled else { return }
+                                pendingSeekTarget = nil
+                            }
                         }
                 )
                 .animation(.easeOut(duration: 0.12), value: isDraggingSlider)
@@ -476,6 +530,18 @@ private struct NowPlayingProgressSection: View {
             }
             .font(.caption2.monospacedDigit())
             .foregroundColor(.white.opacity(0.65))
+        }
+        .onChange(of: progress.currentTime) { newTime in
+            if let target = pendingSeekTarget, abs(newTime - target) < 1.5 {
+                pendingSeekClearTask?.cancel()
+                pendingSeekClearTask = nil
+                pendingSeekTarget = nil
+            }
+        }
+        .onDisappear {
+            pendingSeekClearTask?.cancel()
+            pendingSeekClearTask = nil
+            pendingSeekTarget = nil
         }
     }
 }
@@ -499,15 +565,15 @@ private struct NowPlayingLyricPreview: View {
 
 private struct NowPlayingLyricsContainer: View {
     let lyrics: [LyricLine]
-    let showTranslated: Bool
     let onTapLine: (Double) -> Void
     @ObservedObject private var lyricStore = ActiveLyricStore.shared
+    @EnvironmentObject private var settings: AppSettings
 
     var body: some View {
         NowPlayingLyricsView(
             lyrics: lyrics,
             activeIndex: lyricStore.currentLyricIndex,
-            showTranslated: showTranslated,
+            showTranslated: settings.showTranslatedLyrics,
             onTapLine: onTapLine
         )
     }
@@ -519,9 +585,17 @@ private struct NowPlayingLyricsView: View {
     let showTranslated: Bool
     let onTapLine: (Double) -> Void
 
+    @State private var isUserScrolling = false
+    @State private var resumeAutoScrollTask: Task<Void, Never>?
+    @State private var scrollToActiveToken = 0
+
     private var activeLineId: UUID? {
         guard let idx = activeIndex, idx >= 0, idx < lyrics.count else { return nil }
         return lyrics[idx].id
+    }
+
+    private var lyricsIdentity: String {
+        "\(lyrics.count)-\(lyrics.first?.id.uuidString ?? "")"
     }
 
     var body: some View {
@@ -537,67 +611,134 @@ private struct NowPlayingLyricsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(spacing: 16) {
-                            ForEach(lyrics) { line in
-                                let isActive = line.id == activeLineId
-                                VStack(spacing: 4) {
-                                    Text(line.text)
-                                        .font(isActive ? .title3.bold() : .body)
-                                        .foregroundColor(isActive ? .white : .white.opacity(0.46))
-                                        .multilineTextAlignment(.center)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    if showTranslated, let trans = line.translation, !trans.isEmpty {
-                                        Text(trans)
-                                            .font(.caption)
-                                            .foregroundColor(isActive ? .white.opacity(0.85) : .white.opacity(0.36))
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView(showsIndicators: false) {
+                            LazyVStack(spacing: 16) {
+                                ForEach(lyrics) { line in
+                                    let isActive = line.id == activeLineId
+                                    VStack(spacing: 4) {
+                                        Text(line.text)
+                                            .font(isActive ? .title3.bold() : .body)
+                                            .foregroundColor(isActive ? .white : .white.opacity(0.46))
                                             .multilineTextAlignment(.center)
                                             .fixedSize(horizontal: false, vertical: true)
+                                        if showTranslated, let trans = line.translation, !trans.isEmpty {
+                                            Text(trans)
+                                                .font(.caption)
+                                                .foregroundColor(isActive ? .white.opacity(0.85) : .white.opacity(0.36))
+                                                .multilineTextAlignment(.center)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.horizontal, 8)
+                                    .contentShape(Rectangle())
+                                    .id(line.id)
+                                    .onTapGesture {
+                                        cancelResumeTask()
+                                        isUserScrolling = false
+                                        onTapLine(line.time)
+                                        withAnimation(.easeInOut(duration: 0.25)) {
+                                            proxy.scrollTo(line.id, anchor: .center)
+                                        }
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.horizontal, 8)
-                                .id(line.id)
-                                .onTapGesture {
-                                    onTapLine(line.time)
+                            }
+                            .padding(.vertical, 44)
+                        }
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 8)
+                                .onChanged { _ in
+                                    if !isUserScrolling {
+                                        isUserScrolling = true
+                                    }
+                                    cancelResumeTask()
                                 }
+                                .onEnded { _ in
+                                    scheduleResumeAutoScroll()
+                                }
+                        )
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .black, location: 0.08),
+                                    .init(color: .black, location: 0.92),
+                                    .init(color: .clear, location: 1)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .onAppear {
+                            if let targetId = activeLineId {
+                                proxy.scrollTo(targetId, anchor: .center)
                             }
                         }
-                        .padding(.vertical, 44)
-                    }
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .black, location: 0.08),
-                                .init(color: .black, location: 0.92),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .onAppear {
-                        if let targetId = activeLineId {
-                            proxy.scrollTo(targetId, anchor: .center)
+                        .onChange(of: lyricsIdentity) { _ in
+                            cancelResumeTask()
+                            isUserScrolling = false
+                            if let targetId = activeLineId {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
                         }
-                    }
-                    .onChange(of: lyrics.count) { _ in
-                        if let targetId = activeLineId {
-                            proxy.scrollTo(targetId, anchor: .center)
-                        }
-                    }
-                    .onChange(of: activeIndex) { _ in
-                        if let targetId = activeLineId {
+                        .onChange(of: activeIndex) { _ in
+                            guard !isUserScrolling, let targetId = activeLineId else { return }
                             withAnimation(.easeInOut(duration: 0.3)) {
                                 proxy.scrollTo(targetId, anchor: .center)
                             }
                         }
+                        .onChange(of: scrollToActiveToken) { _ in
+                            guard !isUserScrolling, let targetId = activeLineId else { return }
+                            withAnimation(.easeInOut(duration: 0.3)) {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
+                        }
+
+                        if isUserScrolling, let targetId = activeLineId {
+                            Button {
+                                cancelResumeTask()
+                                isUserScrolling = false
+                                withAnimation(.easeInOut(duration: 0.3)) {
+                                    proxy.scrollTo(targetId, anchor: .center)
+                                }
+                            } label: {
+                                Label(L10n.t("回到当前", "現在位置へ"), systemImage: "scope")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Color.white.opacity(0.18))
+                                    .clipShape(Capsule())
+                            }
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 12)
+                            .transition(.opacity)
+                        }
                     }
+                    .animation(.easeInOut(duration: 0.2), value: isUserScrolling)
                 }
             }
         }
         .frame(maxHeight: .infinity)
+        .onDisappear {
+            cancelResumeTask()
+        }
+    }
+
+    private func cancelResumeTask() {
+        resumeAutoScrollTask?.cancel()
+        resumeAutoScrollTask = nil
+    }
+
+    private func scheduleResumeAutoScroll() {
+        cancelResumeTask()
+        resumeAutoScrollTask = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            isUserScrolling = false
+            scrollToActiveToken &+= 1
+        }
     }
 }
 
@@ -608,38 +749,46 @@ struct PlayQueueSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
-                    Button {
-                        player.playAt(index: idx)
-                    } label: {
-                        HStack {
-                            if idx == player.currentIndex {
-                                Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundColor(.accentColor)
-                                    .frame(width: 24)
-                            } else {
-                                Text("\(idx + 1)")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundColor(.secondary)
-                                    .frame(width: 24)
+                if player.queue.isEmpty {
+                    EmptyStateView(
+                        systemImage: "music.note.list",
+                        title: L10n.t("播放队列为空", "再生キューは空です")
+                    )
+                    .listRowSeparator(.hidden)
+                } else {
+                    ForEach(Array(player.queue.enumerated()), id: \.offset) { idx, track in
+                        Button {
+                            player.playAt(index: idx)
+                        } label: {
+                            HStack {
+                                if idx == player.currentIndex {
+                                    Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundColor(.accentColor)
+                                        .frame(width: 24)
+                                } else {
+                                    Text("\(idx + 1)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 24)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.title)
+                                        .font(.body.weight(idx == player.currentIndex ? .bold : .regular))
+                                        .foregroundColor(idx == player.currentIndex ? .accentColor : .primary)
+                                    Text(track.displayArtist)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                PlatformBadge(platform: track.platform)
                             }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.title)
-                                    .font(.body.weight(idx == player.currentIndex ? .bold : .regular))
-                                    .foregroundColor(idx == player.currentIndex ? .accentColor : .primary)
-                                Text(track.displayArtist)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            PlatformBadge(platform: track.platform)
                         }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
-                }
-                .onDelete { offsets in
-                    player.removeFromQueue(at: offsets)
+                    .onDelete { offsets in
+                        player.removeFromQueue(at: offsets)
+                    }
                 }
             }
             .navigationTitle(L10n.t("播放队列 (\(player.queue.count))", "再生キュー (\(player.queue.count))"))
@@ -743,8 +892,10 @@ struct SwitchSourceSheet: View {
                     Button(L10n.t("关闭", "閉じる")) { dismiss() }
                 }
             }
-            .task {
+            .task(id: track.effectiveTrackKey) {
                 isLoading = true
+                errorMessage = nil
+                candidates = []
                 defer { isLoading = false }
                 do {
                     let res = try await APIClient.shared.switchSource(
@@ -753,8 +904,12 @@ struct SwitchSourceSheet: View {
                         excludePlatform: track.platform,
                         limit: 20
                     )
+                    guard !Task.isCancelled else { return }
                     candidates = res.items
                 } catch {
+                    if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                        return
+                    }
                     errorMessage = error.localizedDescription
                 }
             }
@@ -765,30 +920,89 @@ struct SwitchSourceSheet: View {
 struct TrackCommentsSheet: View {
     let track: TrackDto
     @Environment(\.dismiss) private var dismiss
-    @State private var data: TrackCommentsData?
+    @State private var hotComments: [CommentItemDto] = []
+    @State private var comments: [CommentItemDto] = []
+    @State private var totalCount: Int?
+    @State private var unsupportedReason: String?
+    @State private var currentPage = 1
+    @State private var hasMore = false
     @State private var isLoading = false
+    @State private var isLoadingMore = false
     @State private var errorMessage: String?
+    @State private var loadMoreError: String?
+    @State private var seenCommentIds: Set<String> = []
+    @State private var loadedTrackKey: String = ""
+    @State private var loadGeneration = 0
+    @State private var loadMoreTask: Task<Void, Never>?
+    @State private var reloadToken = 0
+
+    private let pageLimit = 20
 
     var body: some View {
+        let taskKey = "\(track.effectiveTrackKey)#\(reloadToken)"
         NavigationStack {
             List {
                 if isLoading {
                     ProgressView(L10n.t("加载评论...", "コメントを読み込み中..."))
-                } else if let reason = data?.unsupportedReason, !reason.isEmpty {
+                } else if let reason = unsupportedReason, !reason.isEmpty {
                     Text(reason).foregroundColor(.secondary)
                 } else if let errorMessage = errorMessage {
-                    Text(errorMessage).foregroundColor(.secondary)
-                } else if let data = data {
-                    if !data.hotComments.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(errorMessage).foregroundColor(.secondary)
+                        Button(L10n.t("重试", "再試行")) {
+                            reloadToken &+= 1
+                        }
+                        .font(.footnote.weight(.medium))
+                    }
+                } else if hotComments.isEmpty && comments.isEmpty {
+                    EmptyStateView(
+                        systemImage: "text.bubble",
+                        title: L10n.t("暂无评论", "コメントはありません")
+                    )
+                    .listRowSeparator(.hidden)
+                } else {
+                    if !hotComments.isEmpty {
                         Section(L10n.t("热门评论", "人気コメント")) {
-                            ForEach(data.hotComments) { item in
+                            ForEach(hotComments) { item in
                                 commentRow(item)
                             }
                         }
                     }
-                    Section(L10n.t("最新评论 (\(data.total ?? data.comments.count))", "最新コメント (\(data.total ?? data.comments.count))")) {
-                        ForEach(data.comments) { item in
+                    Section(L10n.t("最新评论 (\(totalCount ?? comments.count))", "最新コメント (\(totalCount ?? comments.count))")) {
+                        ForEach(comments) { item in
                             commentRow(item)
+                        }
+
+                        if isLoadingMore {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                Spacer()
+                            }
+                            .padding(.vertical, 6)
+                        } else if let loadMoreError = loadMoreError {
+                            VStack(spacing: 6) {
+                                Text(loadMoreError)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                                Button(L10n.t("重试加载更多", "再読み込み")) {
+                                    loadNextPage()
+                                }
+                                .font(.caption.weight(.medium))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                        } else if hasMore {
+                            Button(L10n.t("加载更多评论", "もっと読み込む")) {
+                                loadNextPage()
+                            }
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 4)
+                            .onAppear {
+                                loadNextPage()
+                            }
                         }
                     }
                 }
@@ -800,19 +1014,117 @@ struct TrackCommentsSheet: View {
                     Button(L10n.t("关闭", "閉じる")) { dismiss() }
                 }
             }
-            .task {
-                isLoading = true
-                defer { isLoading = false }
-                do {
-                    data = try await APIClient.shared.fetchComments(
-                        platform: track.platform ?? "netease",
-                        songId: track.effectiveSongId
-                    )
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
+            .task(id: taskKey) {
+                await loadFirstPage()
+            }
+            .onDisappear {
+                loadMoreTask?.cancel()
+                loadMoreTask = nil
             }
         }
+    }
+
+    private func loadFirstPage() async {
+        loadMoreTask?.cancel()
+        loadMoreTask = nil
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let requestKey = track.effectiveTrackKey
+        loadedTrackKey = requestKey
+        isLoading = true
+        isLoadingMore = false
+        errorMessage = nil
+        loadMoreError = nil
+        unsupportedReason = nil
+        hotComments = []
+        comments = []
+        seenCommentIds = []
+        totalCount = nil
+        currentPage = 1
+        hasMore = false
+
+        defer {
+            if loadGeneration == generation {
+                isLoading = false
+            }
+        }
+        do {
+            let res = try await APIClient.shared.fetchComments(
+                platform: track.platform ?? "netease",
+                songId: track.effectiveSongId,
+                page: 1,
+                limit: pageLimit
+            )
+            guard !Task.isCancelled, loadGeneration == generation, loadedTrackKey == requestKey else { return }
+            unsupportedReason = res.unsupportedReason
+            totalCount = res.total
+            hotComments = res.hotComments
+            var unique: [CommentItemDto] = []
+            var seen = Set<String>()
+            for item in res.comments where seen.insert(item.commentId).inserted {
+                unique.append(item)
+            }
+            comments = unique
+            seenCommentIds = seen
+            currentPage = res.page ?? 1
+            hasMore = res.hasMore ?? (res.comments.count >= pageLimit)
+        } catch {
+            if isCancelledError(error) { return }
+            guard loadGeneration == generation, loadedTrackKey == requestKey else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func loadNextPage() {
+        guard !isLoading, !isLoadingMore, hasMore else { return }
+        let generation = loadGeneration
+        let requestKey = loadedTrackKey
+        let nextPage = currentPage + 1
+        let platform = track.platform ?? "netease"
+        let songId = track.effectiveSongId
+        let limit = pageLimit
+        isLoadingMore = true
+        loadMoreError = nil
+
+        loadMoreTask?.cancel()
+        loadMoreTask = Task {
+            defer {
+                if loadGeneration == generation, loadedTrackKey == requestKey {
+                    isLoadingMore = false
+                }
+            }
+            do {
+                let res = try await APIClient.shared.fetchComments(
+                    platform: platform,
+                    songId: songId,
+                    page: nextPage,
+                    limit: limit
+                )
+                guard !Task.isCancelled, loadGeneration == generation, loadedTrackKey == requestKey else { return }
+                var added = 0
+                for item in res.comments where seenCommentIds.insert(item.commentId).inserted {
+                    comments.append(item)
+                    added += 1
+                }
+                if let total = res.total {
+                    totalCount = total
+                }
+                currentPage = res.page ?? nextPage
+                if res.comments.isEmpty {
+                    hasMore = false
+                } else {
+                    hasMore = res.hasMore ?? (added > 0 && res.comments.count >= limit)
+                }
+            } catch {
+                if isCancelledError(error) { return }
+                guard loadGeneration == generation, loadedTrackKey == requestKey else { return }
+                loadMoreError = error.localizedDescription
+            }
+        }
+    }
+
+    private func isCancelledError(_ error: Error) -> Bool {
+        Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
     private func commentRow(_ item: CommentItemDto) -> some View {

@@ -68,7 +68,8 @@ struct ArtworkImage: View {
     @State private var loadedKey: String = ""
 
     private var cacheTaskKey: String {
-        "\(urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")#\(Int(size))"
+        let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(trimmed)#\(Int(size.rounded()))"
     }
 
     var body: some View {
@@ -92,17 +93,27 @@ struct ArtworkImage: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: cacheTaskKey) {
             let key = cacheTaskKey
+            let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else {
+                if loadedImage != nil || loadedKey != key {
+                    loadedImage = nil
+                    loadedKey = key
+                }
+                return
+            }
             if let cached = ImageCache.shared.cachedImage(
-                urlString: urlString,
+                urlString: trimmed,
                 targetPointSize: size,
                 scale: displayScale
             ) {
-                loadedImage = cached
-                loadedKey = key
+                if loadedKey != key || loadedImage !== cached {
+                    loadedImage = cached
+                    loadedKey = key
+                }
                 return
             }
             let img = await ImageCache.shared.loadImage(
-                urlString: urlString,
+                urlString: trimmed,
                 targetPointSize: size,
                 scale: displayScale
             )
@@ -137,7 +148,8 @@ struct FlexibleArtworkImage: View {
     @State private var loadedKey: String = ""
 
     private var cacheTaskKey: String {
-        "\(urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")#\(Int(targetSize))"
+        let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(trimmed)#\(Int(targetSize.rounded()))"
     }
 
     var body: some View {
@@ -171,17 +183,27 @@ struct FlexibleArtworkImage: View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: cacheTaskKey) {
             let key = cacheTaskKey
+            let trimmed = urlString?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else {
+                if loadedImage != nil || loadedKey != key {
+                    loadedImage = nil
+                    loadedKey = key
+                }
+                return
+            }
             if let cached = ImageCache.shared.cachedImage(
-                urlString: urlString,
+                urlString: trimmed,
                 targetPointSize: targetSize,
                 scale: displayScale
             ) {
-                loadedImage = cached
-                loadedKey = key
+                if loadedKey != key || loadedImage !== cached {
+                    loadedImage = cached
+                    loadedKey = key
+                }
                 return
             }
             let img = await ImageCache.shared.loadImage(
-                urlString: urlString,
+                urlString: trimmed,
                 targetPointSize: targetSize,
                 scale: displayScale
             )
@@ -234,6 +256,92 @@ struct PlatformBadge: View {
     }
 }
 
+private struct TrackRowDownloadedBadge: View {
+    let track: TrackDto
+    @EnvironmentObject private var downloads: DownloadManager
+
+    var body: some View {
+        if downloads.localFile(for: track) != nil {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.caption2)
+                .foregroundColor(.green)
+        }
+    }
+}
+
+private struct TrackRowTrailingActionView: View {
+    let track: TrackDto
+    let onTap: () -> Void
+    let onAddToPlaylist: ((TrackDto) -> Void)?
+
+    @EnvironmentObject private var player: AudioPlayerManager
+    @EnvironmentObject private var auth: AuthStore
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        if let progress = downloads.activeProgress[track.effectiveTrackKey] {
+            ProgressView(value: progress)
+                .progressViewStyle(.circular)
+                .frame(width: 22, height: 22)
+        } else {
+            Menu {
+                Button {
+                    onTap()
+                } label: {
+                    Label(L10n.t("立即播放", "今すぐ再生"), systemImage: "play.fill")
+                }
+
+                Button {
+                    player.playNext(track: track)
+                } label: {
+                    Label(L10n.t("下一首播放", "次に再生"), systemImage: "text.insert")
+                }
+
+                Button {
+                    player.enqueue(track: track)
+                } label: {
+                    Label(L10n.t("添加到播放队列", "再生キューに追加"), systemImage: "text.badge.plus")
+                }
+
+                Button {
+                    Task { await auth.toggleFavorite(track) }
+                } label: {
+                    Label(
+                        auth.isFavorite(track) ? L10n.t("取消喜欢", "お気に入り解除") : L10n.t("喜欢", "お気に入り"),
+                        systemImage: auth.isFavorite(track) ? "heart.slash" : "heart"
+                    )
+                }
+
+                if let onAddToPlaylist = onAddToPlaylist {
+                    Button {
+                        onAddToPlaylist(track)
+                    } label: {
+                        Label(L10n.t("收藏到歌单", "プレイリストに追加"), systemImage: "folder.badge.plus")
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    downloads.startDownload(track: track, quality: settings.preferredDownloadQuality)
+                } label: {
+                    Label(
+                        L10n.t("下载 (\(settings.preferredDownloadQuality.uppercased()))", "ダウンロード (\(settings.preferredDownloadQuality.uppercased()))"),
+                        systemImage: "arrow.down.circle"
+                    )
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body)
+                    .foregroundColor(.secondary)
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
+            }
+        }
+    }
+}
+
 struct TrackRowView: View {
     let track: TrackDto
     var index: Int? = nil
@@ -241,9 +349,6 @@ struct TrackRowView: View {
     var onAddToPlaylist: ((TrackDto) -> Void)? = nil
 
     @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var downloads: DownloadManager
-    @EnvironmentObject private var settings: AppSettings
 
     private var isCurrent: Bool {
         player.currentTrack?.id == track.id
@@ -277,11 +382,7 @@ struct TrackRowView: View {
                         if track.isVip == true {
                             QualityBadge(text: "VIP")
                         }
-                        if downloads.localFile(for: track) != nil {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .font(.caption2)
-                                .foregroundColor(.green)
-                        }
+                        TrackRowDownloadedBadge(track: track)
                     }
 
                     HStack(spacing: 6) {
@@ -301,61 +402,11 @@ struct TrackRowView: View {
 
                 Spacer(minLength: 4)
 
-                if let progress = downloads.activeProgress[track.effectiveTrackKey] {
-                    ProgressView(value: progress)
-                        .progressViewStyle(.circular)
-                        .frame(width: 22, height: 22)
-                } else {
-                    Menu {
-                        Button {
-                            onTap()
-                        } label: {
-                            Label(L10n.t("立即播放", "今すぐ再生"), systemImage: "play.fill")
-                        }
-
-                        Button {
-                            player.playNext(track: track)
-                        } label: {
-                            Label(L10n.t("下一首播放", "次に再生"), systemImage: "text.insert")
-                        }
-
-                        Button {
-                            player.enqueue(track: track)
-                        } label: {
-                            Label(L10n.t("添加到播放队列", "再生キューに追加"), systemImage: "text.badge.plus")
-                        }
-
-                        Button {
-                            Task { await auth.toggleFavorite(track) }
-                        } label: {
-                            Label(
-                                auth.isFavorite(track) ? L10n.t("取消喜欢", "お気に入り解除") : L10n.t("喜欢", "お気に入り"),
-                                systemImage: auth.isFavorite(track) ? "heart.slash" : "heart"
-                            )
-                        }
-
-                        if let onAddToPlaylist = onAddToPlaylist {
-                            Button {
-                                onAddToPlaylist(track)
-                            } label: {
-                                Label(L10n.t("收藏到歌单", "プレイリストに追加"), systemImage: "folder.badge.plus")
-                            }
-                        }
-
-                        Divider()
-
-                        Button {
-                            downloads.startDownload(track: track, quality: settings.preferredDownloadQuality)
-                        } label: {
-                            Label(L10n.t("下载 (\(settings.preferredDownloadQuality.uppercased()))", "ダウンロード (\(settings.preferredDownloadQuality.uppercased()))"), systemImage: "arrow.down.circle")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.body)
-                            .foregroundColor(.secondary)
-                            .frame(width: 30, height: 30)
-                    }
-                }
+                TrackRowTrailingActionView(
+                    track: track,
+                    onTap: onTap,
+                    onAddToPlaylist: onAddToPlaylist
+                )
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
@@ -397,13 +448,13 @@ private struct MiniPlayerTitleView: View {
     let track: TrackDto
     let isPlaying: Bool
     let activeQuality: String
-    let miniPlayerLyricsEnabled: Bool
 
     @ObservedObject private var lyricStore = ActiveLyricStore.shared
+    @EnvironmentObject private var settings: AppSettings
 
     var body: some View {
         let lyricText = lyricStore.currentLyricLine?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let showLiveLyric = miniPlayerLyricsEnabled && isPlaying && !lyricText.isEmpty
+        let showLiveLyric = settings.miniPlayerLyricsEnabled && isPlaying && !lyricText.isEmpty
         let primaryLine = showLiveLyric ? lyricText : track.title
         let secondaryLine = showLiveLyric ? "\(track.title) · \(track.displayArtist)" : track.displayArtist
 
@@ -425,7 +476,6 @@ private struct MiniPlayerTitleView: View {
 
 struct MiniPlayerBar: View {
     @EnvironmentObject private var player: AudioPlayerManager
-    @EnvironmentObject private var settings: AppSettings
     @Binding var showFullPlayer: Bool
 
     var body: some View {
@@ -439,8 +489,7 @@ struct MiniPlayerBar: View {
                     MiniPlayerTitleView(
                         track: track,
                         isPlaying: player.isPlaying,
-                        activeQuality: player.activeQuality,
-                        miniPlayerLyricsEnabled: settings.miniPlayerLyricsEnabled
+                        activeQuality: player.activeQuality
                     )
 
                     Spacer()
@@ -455,6 +504,7 @@ struct MiniPlayerBar: View {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                                 .font(.title3)
                                 .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
                         }
                     }
 
@@ -464,6 +514,7 @@ struct MiniPlayerBar: View {
                         Image(systemName: "forward.fill")
                             .font(.body)
                             .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
                     }
                 }
                 .padding(.horizontal, 14)
@@ -499,11 +550,18 @@ struct AddToPlaylistSheet: View {
     @EnvironmentObject private var auth: AuthStore
     @Environment(\.dismiss) private var dismiss
     @State private var statusMessage: String?
-    @State private var isSubmitting = false
+    @State private var statusIsError = false
+    @State private var submittingPlaylistId: String?
     @State private var showCreatePlaylistSheet = false
     @State private var newPlaylistName = ""
     @State private var newPlaylistDesc = ""
     @State private var isCreatingPlaylist = false
+    @State private var isActive = true
+    @State private var didMutatePlaylists = false
+
+    private var isBusy: Bool {
+        submittingPlaylistId != nil || isCreatingPlaylist
+    }
 
     var body: some View {
         NavigationStack {
@@ -529,19 +587,19 @@ struct AddToPlaylistSheet: View {
                                         .foregroundColor(.secondary)
                                 }
                                 Spacer()
-                                if isSubmitting {
+                                if submittingPlaylistId == playlist.id {
                                     ProgressView()
                                 }
                             }
                         }
-                        .disabled(isSubmitting || isCreatingPlaylist)
+                        .disabled(isBusy)
                     }
                 }
 
                 if let statusMessage = statusMessage {
                     Text(statusMessage)
                         .font(.footnote)
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(statusIsError ? .red : .accentColor)
                 }
             }
             .navigationTitle(L10n.t("添加到歌单", "プレイリストに追加"))
@@ -557,7 +615,7 @@ struct AddToPlaylistSheet: View {
                         } label: {
                             Image(systemName: "plus")
                         }
-                        .disabled(isSubmitting || isCreatingPlaylist)
+                        .disabled(isBusy)
                     }
                 }
             }
@@ -579,26 +637,35 @@ struct AddToPlaylistSheet: View {
                             Button(L10n.t("创建", "作成")) {
                                 createPlaylist()
                             }
-                            .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreatingPlaylist)
+                            .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isBusy)
                         }
                     }
                 }
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
             }
+            .onAppear { isActive = true }
+            .onDisappear { isActive = false }
             .task {
-                if auth.isAuthenticated {
+                if auth.isAuthenticated && !didMutatePlaylists {
                     await auth.refreshPlaylists()
                 }
             }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func createPlaylist() {
+        guard !isBusy else { return }
         let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         let desc = newPlaylistDesc.trimmingCharacters(in: .whitespacesAndNewlines)
         isCreatingPlaylist = true
+        didMutatePlaylists = true
         showCreatePlaylistSheet = false
         statusMessage = nil
+        statusIsError = false
         Task {
             defer { isCreatingPlaylist = false }
             do {
@@ -606,34 +673,58 @@ struct AddToPlaylistSheet: View {
                 newPlaylistName = ""
                 newPlaylistDesc = ""
                 await auth.refreshPlaylists()
-                statusMessage = L10n.t("已创建歌单「\(name)」，点击即可添加歌曲", "プレイリスト「\(name)」を作成しました。タップして曲を追加できます")
+                if isActive {
+                    statusMessage = L10n.t("已创建歌单「\(name)」，点击即可添加歌曲", "プレイリスト「\(name)」を作成しました。タップして曲を追加できます")
+                    statusIsError = false
+                }
             } catch {
-                statusMessage = error.localizedDescription
+                if isCancelledError(error) { return }
+                if isActive {
+                    statusMessage = error.localizedDescription
+                    statusIsError = true
+                }
             }
         }
     }
 
     private func add(to playlist: UserPlaylistDto) {
-        isSubmitting = true
+        guard !isBusy else { return }
+        submittingPlaylistId = playlist.id
+        didMutatePlaylists = true
         statusMessage = nil
+        statusIsError = false
         Task {
-            defer { isSubmitting = false }
+            defer { submittingPlaylistId = nil }
             do {
                 _ = try await APIClient.shared.addTracksToPlaylist(id: playlist.id, tracks: [track])
                 await auth.refreshPlaylists()
-                dismiss()
+                if isActive {
+                    dismiss()
+                }
             } catch {
-                statusMessage = error.localizedDescription
+                if isCancelledError(error) { return }
+                if isActive {
+                    statusMessage = error.localizedDescription
+                    statusIsError = true
+                }
             }
         }
+    }
+
+    private func isCancelledError(_ error: Error) -> Bool {
+        Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 }
 
 func formatDuration(_ seconds: Double) -> String {
     guard seconds.isFinite && seconds >= 0 else { return "00:00" }
     let total = Int(seconds)
-    let m = total / 60
+    let h = total / 3600
+    let m = (total % 3600) / 60
     let s = total % 60
+    if h > 0 {
+        return String(format: "%d:%02d:%02d", h, m, s)
+    }
     return String(format: "%02d:%02d", m, s)
 }
 
@@ -651,16 +742,34 @@ func formatByteSize(_ bytes: Int64) -> String {
 struct MarkdownBodyView: View {
     let text: String
 
+    private struct StyledText {
+        let attributed: AttributedString?
+        let raw: String
+
+        func makeText() -> Text {
+            if let attributed = attributed {
+                return Text(attributed)
+            }
+            return Text(raw)
+        }
+    }
+
     private enum Block: Identifiable {
-        case heading(id: Int, level: Int, text: String)
-        case bullet(id: Int, text: String)
-        case paragraph(id: Int, text: String)
+        case heading(id: Int, level: Int, content: StyledText)
+        case bullet(id: Int, content: StyledText)
+        case orderedItem(id: Int, marker: String, content: StyledText)
+        case quote(id: Int, content: StyledText)
+        case codeBlock(id: Int, text: String)
+        case paragraph(id: Int, content: StyledText)
         case divider(id: Int)
 
         var id: Int {
             switch self {
             case .heading(let id, _, _),
                  .bullet(let id, _),
+                 .orderedItem(let id, _, _),
+                 .quote(let id, _),
+                 .codeBlock(let id, _),
                  .paragraph(let id, _),
                  .divider(let id):
                 return id
@@ -668,57 +777,182 @@ struct MarkdownBodyView: View {
         }
     }
 
-    private var blocks: [Block] {
-        var result: [Block] = []
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+    private final class CachedBlocks {
+        let blocks: [Block]
+        init(blocks: [Block]) {
+            self.blocks = blocks
+        }
+    }
+
+    private static let blockCache: NSCache<NSString, CachedBlocks> = {
+        let cache = NSCache<NSString, CachedBlocks>()
+        cache.countLimit = 40
+        return cache
+    }()
+
+    private static func parsedBlocks(for text: String) -> [Block] {
+        let key = text as NSString
+        if let cached = blockCache.object(forKey: key) {
+            return cached.blocks
+        }
+
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n")
+        let lines = normalized.components(separatedBy: "\n")
+        var result: [Block] = []
+        var inCodeFence = false
+        var codeStartIdx = 0
+        var codeBuffer: [String] = []
+
         for (idx, rawLine) in lines.enumerated() {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+
+            if trimmed.hasPrefix("```") {
+                if inCodeFence {
+                    result.append(.codeBlock(id: codeStartIdx, text: codeBuffer.joined(separator: "\n")))
+                    codeBuffer.removeAll(keepingCapacity: true)
+                    inCodeFence = false
+                } else {
+                    inCodeFence = true
+                    codeStartIdx = idx
+                }
+                continue
+            }
+
+            if inCodeFence {
+                codeBuffer.append(rawLine)
+                continue
+            }
+
             if trimmed.isEmpty {
                 continue
             }
-            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+
+            if isHorizontalRule(trimmed) {
                 result.append(.divider(id: idx))
-            } else if trimmed.hasPrefix("### ") {
-                result.append(.heading(id: idx, level: 3, text: String(trimmed.dropFirst(4))))
-            } else if trimmed.hasPrefix("## ") {
-                result.append(.heading(id: idx, level: 2, text: String(trimmed.dropFirst(3))))
-            } else if trimmed.hasPrefix("# ") {
-                result.append(.heading(id: idx, level: 1, text: String(trimmed.dropFirst(2))))
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                result.append(.bullet(id: idx, text: String(trimmed.dropFirst(2))))
+            } else if let heading = parseHeading(trimmed) {
+                result.append(.heading(id: idx, level: heading.level, content: makeStyledText(heading.text)))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
+                result.append(.bullet(id: idx, content: makeStyledText(String(trimmed.dropFirst(2)))))
+            } else if trimmed.hasPrefix("• ") {
+                result.append(.bullet(id: idx, content: makeStyledText(String(trimmed.dropFirst(2)))))
+            } else if let ordered = parseOrderedItem(trimmed) {
+                result.append(.orderedItem(id: idx, marker: ordered.marker, content: makeStyledText(ordered.text)))
+            } else if trimmed.hasPrefix("> ") {
+                result.append(.quote(id: idx, content: makeStyledText(String(trimmed.dropFirst(2)))))
+            } else if trimmed == ">" {
+                continue
             } else {
-                result.append(.paragraph(id: idx, text: trimmed))
+                result.append(.paragraph(id: idx, content: makeStyledText(trimmed)))
             }
         }
+
+        if inCodeFence && !codeBuffer.isEmpty {
+            result.append(.codeBlock(id: codeStartIdx, text: codeBuffer.joined(separator: "\n")))
+        }
+
+        blockCache.setObject(CachedBlocks(blocks: result), forKey: key)
         return result
     }
 
+    private static func isHorizontalRule(_ trimmed: String) -> Bool {
+        let compact = trimmed.filter { !$0.isWhitespace }
+        guard compact.count >= 3, let first = compact.first else { return false }
+        guard first == "-" || first == "*" || first == "_" else { return false }
+        return compact.allSatisfy { $0 == first }
+    }
+
+    private static func parseHeading(_ trimmed: String) -> (level: Int, text: String)? {
+        var count = 0
+        var index = trimmed.startIndex
+        while index < trimmed.endIndex && trimmed[index] == "#" && count < 6 {
+            count += 1
+            index = trimmed.index(after: index)
+        }
+        guard count > 0, index < trimmed.endIndex, trimmed[index] == " " else { return nil }
+        let rest = trimmed[index...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? nil : (level: count, text: rest)
+    }
+
+    private static func parseOrderedItem(_ trimmed: String) -> (marker: String, text: String)? {
+        guard let dotIndex = trimmed.firstIndex(of: ".") else { return nil }
+        let digits = trimmed[..<dotIndex]
+        guard !digits.isEmpty, digits.count <= 4, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
+        }
+        let afterDot = trimmed.index(after: dotIndex)
+        guard afterDot < trimmed.endIndex, trimmed[afterDot] == " " else { return nil }
+        let rest = trimmed[afterDot...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? nil : (marker: "\(digits).", text: rest)
+    }
+
+    private static func makeStyledText(_ raw: String) -> StyledText {
+        let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        )
+        return StyledText(attributed: attributed, raw: raw)
+    }
+
     var body: some View {
+        let blocks = Self.parsedBlocks(for: text)
         VStack(alignment: .leading, spacing: 5) {
             ForEach(blocks) { block in
                 switch block {
                 case .divider:
                     Divider().padding(.vertical, 3)
                 case .heading(_, let level, let content):
-                    inlineMarkdownText(content)
-                        .font(level == 1 ? .title3.bold() : (level == 2 ? .headline : .subheadline.weight(.semibold)))
+                    content.makeText()
+                        .font(headingFont(for: level))
                         .foregroundColor(.primary)
-                        .padding(.top, level == 3 ? 2 : 4)
+                        .padding(.top, level <= 2 ? 4 : 2)
                         .fixedSize(horizontal: false, vertical: true)
                 case .bullet(_, let content):
                     HStack(alignment: .top, spacing: 6) {
                         Text("•")
                             .font(.footnote.weight(.semibold))
                             .foregroundColor(.secondary)
-                        inlineMarkdownText(content)
+                        content.makeText()
                             .font(.footnote)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                case .orderedItem(_, let marker, let content):
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(marker)
+                            .font(.footnote.monospacedDigit().weight(.semibold))
+                            .foregroundColor(.secondary)
+                        content.makeText()
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                case .quote(_, let content):
+                    HStack(alignment: .top, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.5))
+                            .frame(width: 3)
+                        content.makeText()
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                case .codeBlock(_, let code):
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(code)
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(.primary.opacity(0.88))
+                            .padding(8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.secondary.opacity(0.10))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 case .paragraph(_, let content):
-                    inlineMarkdownText(content)
+                    content.makeText()
                         .font(.footnote)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -729,30 +963,33 @@ struct MarkdownBodyView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func inlineMarkdownText(_ raw: String) -> Text {
-        if let attributed = try? AttributedString(
-            markdown: raw,
-            options: AttributedString.MarkdownParsingOptions(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace
-            )
-        ) {
-            return Text(attributed)
+    private func headingFont(for level: Int) -> Font {
+        switch level {
+        case 1: return .title3.bold()
+        case 2: return .headline
+        case 3: return .subheadline.weight(.semibold)
+        default: return .footnote.weight(.semibold)
         }
-        return Text(raw)
+    }
+}
+
+private struct MiniPlayerBottomSpacer: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+
+    var body: some View {
+        if player.currentTrack != nil {
+            Color.clear
+                .frame(height: 82)
+                .allowsHitTesting(false)
+        }
     }
 }
 
 private struct MiniPlayerBottomInsetModifier: ViewModifier {
-    @EnvironmentObject private var player: AudioPlayerManager
-
     func body(content: Content) -> some View {
         content
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if player.currentTrack != nil {
-                    Color.clear
-                        .frame(height: 82)
-                        .allowsHitTesting(false)
-                }
+                MiniPlayerBottomSpacer()
             }
     }
 }
