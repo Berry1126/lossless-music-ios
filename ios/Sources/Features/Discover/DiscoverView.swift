@@ -699,7 +699,8 @@ struct DiscoverView: View {
             }
         }
         .padding(12)
-        .frame(width: 248, minHeight: 142, alignment: .topLeading)
+        .frame(width: 248, alignment: .topLeading)
+        .frame(minHeight: 142, alignment: .topLeading)
         .background {
             ZStack {
                 Color(.secondarySystemBackground)
