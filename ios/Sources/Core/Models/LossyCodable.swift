@@ -38,63 +38,110 @@ struct TokenResponse: Codable {
 
 extension KeyedDecodingContainer {
     func decodeLossyStringIfPresent(forKey key: Key) -> String? {
-        if let v = try? decodeIfPresent(String.self, forKey: key) {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else {
+            return nil
+        }
+        if let v = try? decode(String.self, forKey: key) {
             return v
         }
-        if let v = try? decodeIfPresent(Int64.self, forKey: key) {
+        if let v = try? decode(Int64.self, forKey: key) {
             return String(v)
         }
-        if let v = try? decodeIfPresent(Double.self, forKey: key) {
-            if v.truncatingRemainder(dividingBy: 1) == 0 {
-                return String(Int64(v))
+        if let v = try? decode(Double.self, forKey: key), v.isFinite {
+            if v.truncatingRemainder(dividingBy: 1) == 0, let intVal = Int64(exactly: v) {
+                return String(intVal)
             }
             return String(v)
         }
-        if let v = try? decodeIfPresent(Bool.self, forKey: key) {
+        if let v = try? decode(Bool.self, forKey: key) {
             return v ? "true" : "false"
         }
         return nil
     }
 
     func decodeLossyIntIfPresent(forKey key: Key) -> Int? {
-        if let v = try? decodeIfPresent(Int.self, forKey: key) {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else {
+            return nil
+        }
+        if let v = try? decode(Int.self, forKey: key) {
             return v
         }
-        if let v = try? decodeIfPresent(Double.self, forKey: key) {
-            return Int(v)
+        if let v = try? decode(Double.self, forKey: key), v.isFinite,
+           let i = Int(exactly: v.rounded(.towardZero)) {
+            return i
         }
-        if let v = try? decodeIfPresent(String.self, forKey: key) {
+        if let v = try? decode(String.self, forKey: key) {
             let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
             if let i = Int(trimmed) { return i }
-            if let d = Double(trimmed) { return Int(d) }
+            if let d = Double(trimmed), d.isFinite,
+               let i = Int(exactly: d.rounded(.towardZero)) {
+                return i
+            }
         }
-        if let v = try? decodeIfPresent(Bool.self, forKey: key) {
+        if let v = try? decode(Bool.self, forKey: key) {
+            return v ? 1 : 0
+        }
+        return nil
+    }
+
+    func decodeLossyInt64IfPresent(forKey key: Key) -> Int64? {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else {
+            return nil
+        }
+        if let v = try? decode(Int64.self, forKey: key) {
+            return v
+        }
+        if let v = try? decode(Double.self, forKey: key), v.isFinite,
+           let i = Int64(exactly: v.rounded(.towardZero)) {
+            return i
+        }
+        if let v = try? decode(String.self, forKey: key) {
+            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let i = Int64(trimmed) { return i }
+            if let d = Double(trimmed), d.isFinite,
+               let i = Int64(exactly: d.rounded(.towardZero)) {
+                return i
+            }
+        }
+        if let v = try? decode(Bool.self, forKey: key) {
             return v ? 1 : 0
         }
         return nil
     }
 
     func decodeLossyDoubleIfPresent(forKey key: Key) -> Double? {
-        if let v = try? decodeIfPresent(Double.self, forKey: key) {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else {
+            return nil
+        }
+        if let v = try? decode(Double.self, forKey: key), v.isFinite {
             return v
         }
-        if let v = try? decodeIfPresent(Int.self, forKey: key) {
+        if let v = try? decode(Int64.self, forKey: key) {
             return Double(v)
         }
-        if let v = try? decodeIfPresent(String.self, forKey: key) {
-            return Double(v.trimmingCharacters(in: .whitespacesAndNewlines))
+        if let v = try? decode(String.self, forKey: key) {
+            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let d = Double(trimmed), d.isFinite {
+                return d
+            }
         }
         return nil
     }
 
     func decodeLossyBoolIfPresent(forKey key: Key) -> Bool? {
-        if let v = try? decodeIfPresent(Bool.self, forKey: key) {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else {
+            return nil
+        }
+        if let v = try? decode(Bool.self, forKey: key) {
             return v
         }
-        if let v = try? decodeIfPresent(Int.self, forKey: key) {
+        if let v = try? decode(Int64.self, forKey: key) {
             return v != 0
         }
-        if let v = try? decodeIfPresent(String.self, forKey: key) {
+        if let v = try? decode(Double.self, forKey: key), v.isFinite {
+            return v != 0
+        }
+        if let v = try? decode(String.self, forKey: key) {
             let lower = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if ["1", "true", "yes"].contains(lower) { return true }
             if ["0", "false", "no"].contains(lower) { return false }

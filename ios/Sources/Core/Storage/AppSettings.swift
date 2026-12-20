@@ -20,6 +20,7 @@ final class AppSettings: ObservableObject {
 
     @Published var baseURL: String {
         didSet {
+            guard baseURL != oldValue else { return }
             UserDefaults.standard.set(baseURL, forKey: Keys.baseURL)
             let val = baseURL
             Task { await APIClient.shared.setBaseURL(val) }
@@ -27,19 +28,29 @@ final class AppSettings: ObservableObject {
     }
 
     @Published var preferredPlayQuality: String {
-        didSet { UserDefaults.standard.set(preferredPlayQuality, forKey: Keys.preferredPlayQuality) }
+        didSet {
+            guard preferredPlayQuality != oldValue else { return }
+            UserDefaults.standard.set(preferredPlayQuality, forKey: Keys.preferredPlayQuality)
+        }
     }
 
     @Published var preferredDownloadQuality: String {
-        didSet { UserDefaults.standard.set(preferredDownloadQuality, forKey: Keys.preferredDownloadQuality) }
+        didSet {
+            guard preferredDownloadQuality != oldValue else { return }
+            UserDefaults.standard.set(preferredDownloadQuality, forKey: Keys.preferredDownloadQuality)
+        }
     }
 
     @Published var autoSyncPlaybackState: Bool {
-        didSet { UserDefaults.standard.set(autoSyncPlaybackState, forKey: Keys.autoSyncPlaybackState) }
+        didSet {
+            guard autoSyncPlaybackState != oldValue else { return }
+            UserDefaults.standard.set(autoSyncPlaybackState, forKey: Keys.autoSyncPlaybackState)
+        }
     }
 
     @Published var showTranslatedLyrics: Bool {
         didSet {
+            guard showTranslatedLyrics != oldValue else { return }
             UserDefaults.standard.set(showTranslatedLyrics, forKey: Keys.showTranslatedLyrics)
             AudioPlayerManager.shared.refreshNowPlayingInfo()
         }
@@ -47,17 +58,22 @@ final class AppSettings: ObservableObject {
 
     @Published var lockScreenLyricsEnabled: Bool {
         didSet {
+            guard lockScreenLyricsEnabled != oldValue else { return }
             UserDefaults.standard.set(lockScreenLyricsEnabled, forKey: Keys.lockScreenLyricsEnabled)
             AudioPlayerManager.shared.refreshNowPlayingInfo()
         }
     }
 
     @Published var miniPlayerLyricsEnabled: Bool {
-        didSet { UserDefaults.standard.set(miniPlayerLyricsEnabled, forKey: Keys.miniPlayerLyricsEnabled) }
+        didSet {
+            guard miniPlayerLyricsEnabled != oldValue else { return }
+            UserDefaults.standard.set(miniPlayerLyricsEnabled, forKey: Keys.miniPlayerLyricsEnabled)
+        }
     }
 
     @Published var aggressivePrebufferEnabled: Bool {
         didSet {
+            guard aggressivePrebufferEnabled != oldValue else { return }
             UserDefaults.standard.set(aggressivePrebufferEnabled, forKey: Keys.aggressivePrebufferEnabled)
             if !aggressivePrebufferEnabled {
                 AudioStreamCache.shared.cancelAllPrefetches()
@@ -67,6 +83,7 @@ final class AppSettings: ObservableObject {
 
     @Published var streamCacheLimitGB: Int {
         didSet {
+            guard streamCacheLimitGB != oldValue else { return }
             UserDefaults.standard.set(streamCacheLimitGB, forKey: Keys.streamCacheLimitGB)
             AudioStreamCache.shared.updateMaxCacheLimit(gb: streamCacheLimitGB)
         }
@@ -74,12 +91,14 @@ final class AppSettings: ObservableObject {
 
     @Published var defaultSearchPlatform: MusicPlatform {
         didSet {
+            guard defaultSearchPlatform != oldValue else { return }
             UserDefaults.standard.set(defaultSearchPlatform.rawValue, forKey: Keys.defaultSearchPlatform)
         }
     }
 
     @Published var appLanguage: AppLanguage {
         didSet {
+            guard appLanguage != oldValue else { return }
             UserDefaults.standard.set(appLanguage.rawValue, forKey: Keys.appLanguage)
             L10n.setLanguage(appLanguage)
         }

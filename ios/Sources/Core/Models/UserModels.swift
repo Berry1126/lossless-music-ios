@@ -201,6 +201,22 @@ struct AuthMeData: Codable {
         case banned, user, quota, providers
     }
 
+    init(
+        authenticated: Bool,
+        requireLogin: Bool? = nil,
+        banned: Bool? = nil,
+        user: UserDto? = nil,
+        quota: QuotaDto? = nil,
+        providers: AuthProvidersDto? = nil
+    ) {
+        self.authenticated = authenticated
+        self.requireLogin = requireLogin
+        self.banned = banned
+        self.user = user
+        self.quota = quota
+        self.providers = providers
+    }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         authenticated = c.decodeLossyBoolIfPresent(forKey: .authenticated) ?? false
@@ -291,14 +307,14 @@ struct IosFeatureFlagDto: Codable {
             boolValue = b
             numberValue = b ? 1 : 0
             stringValue = b ? "true" : "false"
-        } else if let d = try? c.decodeIfPresent(Double.self, forKey: .value) {
-            numberValue = d
-            boolValue = d != 0
-            stringValue = String(d)
         } else if let i = try? c.decodeIfPresent(Int.self, forKey: .value) {
             numberValue = Double(i)
             boolValue = i != 0
             stringValue = String(i)
+        } else if let d = try? c.decodeIfPresent(Double.self, forKey: .value), d.isFinite {
+            numberValue = d
+            boolValue = d != 0
+            stringValue = String(d)
         } else if let s = try? c.decodeIfPresent(String.self, forKey: .value) {
             stringValue = s
             let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -398,6 +414,7 @@ struct IosAnnouncementDto: Codable, Equatable {
         var formattedDate: String? = nil
         if let ts = updatedAt, ts > 0 {
             let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
             df.dateFormat = "yyyy-MM-dd HH:mm"
             formattedDate = df.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
         }
@@ -1417,7 +1434,7 @@ struct CommunityPoolData: Codable {
         if let map = try? c.decodeIfPresent([String: Int].self, forKey: .platforms) {
             platforms = map
         } else if let dmap = try? c.decodeIfPresent([String: Double].self, forKey: .platforms) {
-            platforms = dmap.mapValues { Int($0) }
+            platforms = dmap.compactMapValues { $0.isFinite ? Int(exactly: $0.rounded(.towardZero)) : nil }
         } else {
             platforms = nil
         }

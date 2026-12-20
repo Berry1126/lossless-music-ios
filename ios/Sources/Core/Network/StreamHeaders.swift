@@ -60,7 +60,7 @@ enum StreamHeaders {
         let trimmedBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let path: String
         if let filename = filename?.trimmingCharacters(in: .whitespacesAndNewlines), !filename.isEmpty {
-            let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#"))
+            let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#;&=+%"))
             let encoded = filename.addingPercentEncoding(withAllowedCharacters: allowed) ?? filename
             path = "/api/download/\(encoded)"
         } else {

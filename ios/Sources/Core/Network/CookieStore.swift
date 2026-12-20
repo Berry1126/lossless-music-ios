@@ -21,13 +21,35 @@ final class CookieStore {
     private let fallbackTokenPrefix = "dl_music_fallback_token_"
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.dlmusic.lossless.cookiestore.io", qos: .utility)
+    private var hasLoadedCookies = false
+    private var cachedCookieRecords: [StoredCookieRecord] = []
+    private var lastPersistedCookiesData: Data?
+    private var cachedTokenData: [String: Data] = [:]
+    private var cookieGeneration: UInt64 = 0
 
     private init() {
         hydrateSharedCookieStorage()
     }
 
     func hydrateSharedCookieStorage() {
-        let records = loadCookieRecords()
+        let records: [StoredCookieRecord]
+        lock.lock()
+        if hasLoadedCookies {
+            records = cachedCookieRecords
+            lock.unlock()
+        } else {
+            lock.unlock()
+            let loaded = loadCookieRecords()
+            lock.lock()
+            if !hasLoadedCookies {
+                cachedCookieRecords = loaded
+                hasLoadedCookies = true
+            }
+            records = cachedCookieRecords
+            lock.unlock()
+        }
+
+        guard !records.isEmpty else { return }
         let now = Date()
         let existing = HTTPCookieStorage.shared.cookies ?? []
         for record in records {
@@ -35,10 +57,15 @@ final class CookieStore {
                 continue
             }
             let hasNewer = existing.contains { c in
-                c.name == record.name &&
-                c.domain.caseInsensitiveCompare(record.domain) == .orderedSame &&
-                c.path == record.path &&
-                (c.expiresDate == nil || c.expiresDate! > now)
+                guard c.name == record.name,
+                      c.domain.caseInsensitiveCompare(record.domain) == .orderedSame,
+                      c.path == record.path else {
+                    return false
+                }
+                if let exp = c.expiresDate {
+                    return exp > now
+                }
+                return true
             }
             if hasNewer {
                 continue
@@ -64,13 +91,13 @@ final class CookieStore {
     func persistCookiesFromSharedStorage(for host: String? = nil) {
         let allCookies = HTTPCookieStorage.shared.cookies ?? []
         let now = Date()
+        let normalizedHost = host?.lowercased()
         let filtered = allCookies.filter { cookie in
             if let exp = cookie.expiresDate, exp <= now {
                 return false
             }
-            if let host = host, !host.isEmpty {
+            if let target = normalizedHost, !target.isEmpty {
                 let cDomain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-                let target = host.lowercased()
                 return target == cDomain || target.hasSuffix(".\(cDomain)")
             }
             return true
@@ -86,27 +113,63 @@ final class CookieStore {
                 isHTTPOnly: cookie.isHTTPOnly
             )
         }
+        lock.lock()
+        let gen = cookieGeneration
+        cachedCookieRecords = records
+        hasLoadedCookies = true
+        lock.unlock()
+
         ioQueue.async { [weak self] in
-            guard let self = self, let data = try? JSONEncoder().encode(records) else { return }
-            self.saveKeychainData(data, account: self.cookiesAccount, fallbackKey: self.fallbackCookiesKey)
+            guard let self = self,
+                  let data = try? JSONEncoder().encode(records) else { return }
+            self.saveKeychainData(
+                data,
+                account: self.cookiesAccount,
+                fallbackKey: self.fallbackCookiesKey,
+                expectedCookieGeneration: gen
+            )
         }
     }
 
     func syncCookies(from response: HTTPURLResponse, url: URL) {
-        guard let fields = response.allHeaderFields as? [String: String] else { return }
+        var fields: [String: String] = [:]
+        fields.reserveCapacity(response.allHeaderFields.count)
+        for (k, v) in response.allHeaderFields {
+            if let ks = k as? String {
+                fields[ks] = "\(v)"
+            }
+        }
+        guard !fields.isEmpty else { return }
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
         guard !cookies.isEmpty else { return }
+
+        let existing = HTTPCookieStorage.shared.cookies(for: url) ?? []
+        var changed = false
         for cookie in cookies {
-            HTTPCookieStorage.shared.setCookie(cookie)
+            let matchesExisting = existing.contains { old in
+                old.name == cookie.name &&
+                old.value == cookie.value &&
+                old.domain.caseInsensitiveCompare(cookie.domain) == .orderedSame &&
+                old.path == cookie.path &&
+                old.isSecure == cookie.isSecure &&
+                old.expiresDate == cookie.expiresDate
+            }
+            if !matchesExisting {
+                HTTPCookieStorage.shared.setCookie(cookie)
+                changed = true
+            }
         }
-        persistCookiesFromSharedStorage()
+        if changed {
+            persistCookiesFromSharedStorage()
+        }
     }
 
     func cookieHeader(for url: URL) -> String? {
         let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+        let now = Date()
         let valid = cookies.filter { cookie in
             if let exp = cookie.expiresDate {
-                return exp > Date()
+                return exp > now
             }
             return true
         }
@@ -117,32 +180,64 @@ final class CookieStore {
     func clearCookies(for host: String) {
         let target = host.lowercased()
         let cookies = HTTPCookieStorage.shared.cookies ?? []
+        var remainingCount = 0
         for cookie in cookies {
             let cDomain = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
             if target == cDomain || target.hasSuffix(".\(cDomain)") || cDomain.isEmpty {
                 HTTPCookieStorage.shared.deleteCookie(cookie)
+            } else {
+                remainingCount += 1
             }
         }
+        lock.lock()
+        cookieGeneration &+= 1
+        lastPersistedCookiesData = nil
+        cachedCookieRecords = []
+        hasLoadedCookies = true
+        lock.unlock()
+
         deleteKeychainData(account: cookiesAccount, fallbackKey: fallbackCookiesKey)
-        persistCookiesFromSharedStorage()
+        if remainingCount > 0 {
+            persistCookiesFromSharedStorage()
+        }
     }
 
     func saveClientToken(_ token: String, for host: String) {
         guard let data = token.data(using: .utf8) else { return }
         let normalized = host.lowercased()
+        lock.lock()
+        if cachedTokenData[normalized] == data {
+            lock.unlock()
+            return
+        }
+        cachedTokenData[normalized] = data
+        lock.unlock()
         saveKeychainData(data, account: tokenAccountPrefix + normalized, fallbackKey: fallbackTokenPrefix + normalized)
     }
 
     func loadClientToken(for host: String) -> String? {
         let normalized = host.lowercased()
+        lock.lock()
+        if let cached = cachedTokenData[normalized] {
+            lock.unlock()
+            return String(data: cached, encoding: .utf8)
+        }
+        lock.unlock()
+
         guard let data = loadKeychainData(account: tokenAccountPrefix + normalized, fallbackKey: fallbackTokenPrefix + normalized) else {
             return nil
         }
+        lock.lock()
+        cachedTokenData[normalized] = data
+        lock.unlock()
         return String(data: data, encoding: .utf8)
     }
 
     func clearClientToken(for host: String) {
         let normalized = host.lowercased()
+        lock.lock()
+        cachedTokenData.removeValue(forKey: normalized)
+        lock.unlock()
         deleteKeychainData(account: tokenAccountPrefix + normalized, fallbackKey: fallbackTokenPrefix + normalized)
     }
 
@@ -151,26 +246,46 @@ final class CookieStore {
               let records = try? JSONDecoder().decode([StoredCookieRecord].self, from: data) else {
             return []
         }
+        lock.lock()
+        lastPersistedCookiesData = data
+        lock.unlock()
         return records
     }
 
-    private func saveKeychainData(_ data: Data, account: String, fallbackKey: String) {
+    private func saveKeychainData(_ data: Data, account: String, fallbackKey: String, expectedCookieGeneration: UInt64? = nil) {
         lock.lock()
         defer { lock.unlock() }
 
-        UserDefaults.standard.set(data, forKey: fallbackKey)
+        if let expected = expectedCookieGeneration {
+            if expected != cookieGeneration || data == lastPersistedCookiesData {
+                return
+            }
+            lastPersistedCookiesData = data
+        }
 
-        let query: [String: Any] = [
+        let baseQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
-
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        SecItemAdd(addQuery as CFDictionary, nil)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        var status = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = baseQuery
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+        if status == errSecSuccess {
+            if UserDefaults.standard.object(forKey: fallbackKey) != nil {
+                UserDefaults.standard.removeObject(forKey: fallbackKey)
+            }
+        } else {
+            UserDefaults.standard.set(data, forKey: fallbackKey)
+        }
     }
 
     private func loadKeychainData(account: String, fallbackKey: String) -> Data? {
