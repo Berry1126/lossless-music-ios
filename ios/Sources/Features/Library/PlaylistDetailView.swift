@@ -44,49 +44,120 @@ struct PlaylistDetailView: View {
         currentPlaylist ?? playlist
     }
 
+    private var canSyncPlaylist: Bool {
+        activePlaylist.canSync == true || !(activePlaylist.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
     var body: some View {
         List {
-            Section {
-                HStack(spacing: 14) {
-                    ArtworkImage(urlString: activePlaylist.cover, size: 76, cornerRadius: 10)
-                    VStack(alignment: .leading, spacing: 4) {
+            VStack(spacing: 16) {
+                HStack(alignment: .center, spacing: 16) {
+                    ArtworkImage(urlString: activePlaylist.cover, size: 108, cornerRadius: 14)
+                        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
+
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(activePlaylist.name)
-                            .font(.headline)
+                            .font(.title3.weight(.bold))
+                            .foregroundColor(.primary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+
                         if let desc = activePlaylist.description, !desc.isEmpty {
                             Text(desc)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .lineLimit(2)
                         }
-                        Text(L10n.t("\(tracks.count) 首曲目", "\(tracks.count) 曲"))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+
+                        HStack(spacing: 6) {
+                            Text(L10n.t("\(tracks.count) 首曲目", "\(tracks.count) 曲"))
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.secondary)
+                                .monospacedDigit()
+
+                            if let plat = activePlaylist.sourcePlatform, !plat.isEmpty {
+                                PlatformBadge(platform: plat)
+                            }
+
+                            if activePlaylist.isPublic == true {
+                                QualityBadge(text: L10n.t("公开", "公開"))
+                            }
+
+                            if canSyncPlaylist {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text(L10n.t("可同步", "同期可"))
+                                        .font(.system(size: 10, weight: .medium))
+                                }
+                                .foregroundColor(.accentColor)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.14))
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                        }
                     }
+                    Spacer(minLength: 0)
                 }
-                .padding(.vertical, 4)
 
                 if !tracks.isEmpty {
-                    Button {
-                        if let first = tracks.first {
-                            AudioPlayerManager.shared.play(track: first, in: tracks)
+                    HStack(spacing: 12) {
+                        Button {
+                            if let first = tracks.first {
+                                AudioPlayerManager.shared.play(track: first, in: tracks)
+                            }
+                        } label: {
+                            Label(L10n.t("播放全部", "すべて再生"), systemImage: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 42)
                         }
-                    } label: {
-                        Label(L10n.t("播放全部", "すべて再生"), systemImage: "play.circle.fill")
-                            .font(.headline)
-                            .foregroundColor(.accentColor)
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
+                            let shuffled = tracks.shuffled()
+                            if let first = shuffled.first {
+                                AudioPlayerManager.shared.playMode = .shuffle
+                                AudioPlayerManager.shared.play(track: first, in: shuffled)
+                            }
+                        } label: {
+                            Label(L10n.t("随机播放", "シャッフル"), systemImage: "shuffle")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                        }
+                        .buttonStyle(.bordered)
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 14)
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
 
             if let statusMessage = statusMessage {
-                Section {
-                    Text(statusMessage)
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle.fill")
                         .font(.footnote)
                         .foregroundColor(.accentColor)
+                    Text(statusMessage)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    Spacer(minLength: 0)
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
 
-            Section {
+            if !tracks.isEmpty {
                 let rows = makePlaylistIndexedTracks(tracks)
                 ForEach(rows) { item in
                     TrackRowView(
@@ -95,6 +166,7 @@ struct PlaylistDetailView: View {
                         onTap: { AudioPlayerManager.shared.play(track: item.track, in: tracks) },
                         onAddToPlaylist: { sheetTrack = $0 }
                     )
+                    .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 10))
                 }
                 .onDelete { offsets in
                     let targetKeys = offsets.compactMap { idx -> String? in
@@ -122,15 +194,29 @@ struct PlaylistDetailView: View {
                         await auth.refreshPlaylists()
                     }
                 }
+            } else if !isLoading {
+                EmptyStateView(
+                    systemImage: "music.note.list",
+                    title: L10n.t("歌单暂无曲目", "プレイリストは空です"),
+                    subtitle: canSyncPlaylist
+                        ? L10n.t("点击下方按钮同步原歌单，或在搜索/发现中添加歌曲", "下のボタンで元プレイリストと同期するか、検索・発見から曲を追加できます")
+                        : L10n.t("在搜索或发现页面点击曲目菜单「收藏到歌单」即可添加", "検索・発見画面のメニュー「プレイリストに追加」から曲を追加できます"),
+                    actionTitle: canSyncPlaylist ? L10n.t("立即同步", "今すぐ同期") : nil,
+                    action: canSyncPlaylist ? { syncPlaylist() } : nil
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
         .miniPlayerBottomInset()
         .navigationTitle(activePlaylist.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
-                    if activePlaylist.canSync == true || !(activePlaylist.sourceUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                    if canSyncPlaylist {
                         Button {
                             syncPlaylist()
                         } label: {
@@ -289,7 +375,9 @@ struct PlaylistHealSheet: View {
         NavigationStack {
             List {
                 if let err = errorMessage {
-                    Text(err).foregroundColor(.red)
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(.red)
                 }
                 if let p = progress {
                     Section(L10n.t("扫描进度", "スキャン進捗")) {
@@ -303,9 +391,10 @@ struct PlaylistHealSheet: View {
                     if let replacements = p.replacements, !replacements.isEmpty {
                         Section(L10n.t("待应用替换 (\(replacements.count))", "置換候補 (\(replacements.count))")) {
                             ForEach(Array(replacements.enumerated()), id: \.offset) { idx, rep in
-                                VStack(alignment: .leading, spacing: 3) {
+                                VStack(alignment: .leading, spacing: 4) {
                                     Text("\(rep.title ?? "") - \(rep.artist ?? "")")
                                         .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
                                     HStack(spacing: 6) {
                                         PlatformBadge(platform: rep.platform)
                                         if let q = rep.quality { QualityBadge(text: q) }
