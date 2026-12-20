@@ -3,6 +3,85 @@ import CoreImage
 import Photos
 import UIKit
 
+private struct ProfileIndexedTrack: Identifiable {
+    let id: String
+    let index: Int
+    let track: TrackDto
+}
+
+private func makeProfileIndexedTracks(_ tracks: [TrackDto]) -> [ProfileIndexedTrack] {
+    var counts: [String: Int] = [:]
+    counts.reserveCapacity(tracks.count)
+    return tracks.enumerated().map { idx, track in
+        let base = track.id
+        let occ = counts[base, default: 0]
+        counts[base] = occ + 1
+        return ProfileIndexedTrack(id: "\(base)#\(occ)", index: idx, track: track)
+    }
+}
+
+private func isProfileCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    return (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+}
+
+private func decodeProfileBase64Data(_ raw: String) -> Data? {
+    let cleaned: String
+    if let comma = raw.firstIndex(of: ",") {
+        cleaned = String(raw[raw.index(after: comma)...])
+    } else {
+        cleaned = raw
+    }
+    return Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters)
+}
+
+private func renderPaddedProfileQRImage(from uiImg: UIImage) -> UIImage {
+    let canvasSize = CGSize(width: 600, height: 600)
+    let padding: CGFloat = 48
+    let renderer = UIGraphicsImageRenderer(size: canvasSize)
+    return renderer.image { ctx in
+        UIColor.white.setFill()
+        ctx.fill(CGRect(origin: .zero, size: canvasSize))
+        ctx.cgContext.interpolationQuality = .none
+        uiImg.draw(in: CGRect(
+            x: padding,
+            y: padding,
+            width: canvasSize.width - padding * 2,
+            height: canvasSize.height - padding * 2
+        ))
+    }
+}
+
+private func detectProfileQRPayload(in ciImage: CIImage) -> String? {
+    guard let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
+        return nil
+    }
+    for feature in detector.features(in: ciImage) {
+        if let qr = feature as? CIQRCodeFeature,
+           let msg = qr.messageString?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !msg.isEmpty {
+            return msg
+        }
+    }
+    return nil
+}
+
+private func extractProfileQRPayload(from data: Data) -> String? {
+    if let uiImg = UIImage(data: data) {
+        let rendered = renderPaddedProfileQRImage(from: uiImg)
+        if let ci = CIImage(image: rendered),
+           let payload = detectProfileQRPayload(in: ci) {
+            return payload
+        }
+    }
+    if let rawCI = CIImage(data: data),
+       let payload = detectProfileQRPayload(in: rawCI) {
+        return payload
+    }
+    return nil
+}
+
 struct ProfileView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
@@ -11,6 +90,8 @@ struct ProfileView: View {
     @State private var profileBundle: UserProfileBundle?
     @State private var statusMessage: String?
     @State private var didLoadInitialProfile = false
+    @State private var profileLoadTask: Task<Void, Never>?
+    @State private var profileRequestId = 0
 
     var body: some View {
         NavigationStack {
@@ -186,6 +267,10 @@ struct ProfileView: View {
                     if auth.isAuthenticated {
                         settingsCard {
                             Button(role: .destructive) {
+                                profileLoadTask?.cancel()
+                                profileLoadTask = nil
+                                profileRequestId += 1
+                                profileBundle = nil
                                 Task {
                                     await auth.logout()
                                     profileBundle = nil
@@ -210,34 +295,63 @@ struct ProfileView: View {
                 AuthSheetView()
             }
             .refreshable {
+                profileLoadTask?.cancel()
+                profileLoadTask = nil
                 AudioStreamCache.shared.refreshCacheSize()
                 await auth.refreshAuth()
                 if auth.isAuthenticated {
-                    profileBundle = try? await APIClient.shared.userProfile()
+                    await loadProfile()
+                } else {
+                    profileRequestId += 1
+                    profileBundle = nil
                 }
             }
             .onChange(of: auth.isAuthenticated) { authenticated in
                 if authenticated {
-                    Task {
-                        profileBundle = try? await APIClient.shared.userProfile()
-                    }
+                    startProfileLoad()
                 } else {
+                    profileLoadTask?.cancel()
+                    profileLoadTask = nil
+                    profileRequestId += 1
                     profileBundle = nil
                 }
+            }
+            .onDisappear {
+                profileLoadTask?.cancel()
+                profileLoadTask = nil
             }
             .task {
                 guard !didLoadInitialProfile else { return }
                 didLoadInitialProfile = true
                 AudioStreamCache.shared.refreshCacheSize()
                 if auth.isAuthenticated {
-                    profileBundle = try? await APIClient.shared.userProfile()
+                    await loadProfile()
                 } else if !auth.isLoading {
                     await auth.refreshAuth()
                     if auth.isAuthenticated {
-                        profileBundle = try? await APIClient.shared.userProfile()
+                        await loadProfile()
                     }
                 }
             }
+        }
+    }
+
+    private func startProfileLoad() {
+        profileLoadTask?.cancel()
+        profileLoadTask = Task {
+            await loadProfile()
+        }
+    }
+
+    private func loadProfile() async {
+        profileRequestId += 1
+        let reqId = profileRequestId
+        do {
+            let bundle = try await APIClient.shared.userProfile()
+            guard !Task.isCancelled, reqId == profileRequestId, auth.isAuthenticated else { return }
+            profileBundle = bundle
+        } catch {
+            // Keep existing profile bundle on transient/cancelled error
         }
     }
 
@@ -519,11 +633,12 @@ private struct ProfileUpdatesNavRow: View {
 }
 
 struct UserInsightsView: View {
-    @EnvironmentObject private var player: AudioPlayerManager
     @State private var insights: UserInsightsData?
     @State private var range = "30d"
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var loadTask: Task<Void, Never>?
+    @State private var loadRequestId = 0
 
     var body: some View {
         List {
@@ -535,7 +650,7 @@ struct UserInsightsView: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: range) { _ in
-                    Task { await load() }
+                    startLoad()
                 }
             }
 
@@ -546,7 +661,7 @@ struct UserInsightsView: View {
                             .font(.subheadline)
                             .foregroundColor(.red)
                         Button(L10n.t("重试", "再試行")) {
-                            Task { await load() }
+                            startLoad()
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -591,12 +706,13 @@ struct UserInsightsView: View {
                 }
 
                 if let tracks = data.topTracks, !tracks.isEmpty {
+                    let rows = makeProfileIndexedTracks(Array(tracks.prefix(15)))
                     Section(L10n.t("常听曲目", "よく聴く楽曲")) {
-                        ForEach(Array(tracks.prefix(15).enumerated()), id: \.offset) { idx, track in
+                        ForEach(rows) { item in
                             TrackRowView(
-                                track: track,
-                                index: idx,
-                                onTap: { player.play(track: track, in: tracks) }
+                                track: item.track,
+                                index: item.index,
+                                onTap: { AudioPlayerManager.shared.play(track: item.track, in: tracks) }
                             )
                         }
                     }
@@ -643,18 +759,42 @@ struct UserInsightsView: View {
         .miniPlayerBottomInset()
         .navigationTitle(L10n.t("听歌数据", "再生レポート"))
         .refreshable {
+            loadTask?.cancel()
+            loadTask = nil
             await load()
+        }
+        .onDisappear {
+            loadTask?.cancel()
+            loadTask = nil
+            isLoading = false
         }
         .task { await load() }
     }
 
+    private func startLoad() {
+        loadTask?.cancel()
+        loadTask = Task {
+            await load()
+        }
+    }
+
     private func load() async {
+        loadRequestId += 1
+        let reqId = loadRequestId
+        let targetRange = range
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if reqId == loadRequestId {
+                isLoading = false
+            }
+        }
         do {
-            insights = try await APIClient.shared.userInsights(range: range)
+            let loaded = try await APIClient.shared.userInsights(range: targetRange)
+            guard !Task.isCancelled, reqId == loadRequestId else { return }
+            insights = loaded
         } catch {
+            guard !Task.isCancelled, reqId == loadRequestId, !isProfileCancellationError(error) else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -663,6 +803,7 @@ struct UserInsightsView: View {
 struct OpenSubsonicView: View {
     @State private var tokenData: SubsonicTokenData?
     @State private var isLoading = false
+    @State private var isMutating = false
     @State private var message: String?
 
     var body: some View {
@@ -692,18 +833,34 @@ struct OpenSubsonicView: View {
                         }
                     }
                     Button(L10n.t("生成 / 轮换 Token", "トークンを生成 / ローテーション")) {
+                        guard !isMutating else { return }
+                        isMutating = true
                         Task {
-                            tokenData = try? await APIClient.shared.rotateSubsonicToken()
-                            message = L10n.t("OpenSubsonic 专属凭据已轮换", "OpenSubsonic トークンを更新しました")
+                            defer { isMutating = false }
+                            do {
+                                tokenData = try await APIClient.shared.rotateSubsonicToken()
+                                message = L10n.t("OpenSubsonic 专属凭据已轮换", "OpenSubsonic トークンを更新しました")
+                            } catch {
+                                message = error.localizedDescription
+                            }
                         }
                     }
+                    .disabled(isMutating)
                     Button(L10n.t("吊销 Token", "トークンを失効させる"), role: .destructive) {
+                        guard !isMutating else { return }
+                        isMutating = true
                         Task {
-                            _ = try? await APIClient.shared.revokeSubsonicToken()
-                            tokenData = try? await APIClient.shared.subsonicToken()
-                            message = L10n.t("已吊销", "失効しました")
+                            defer { isMutating = false }
+                            do {
+                                _ = try await APIClient.shared.revokeSubsonicToken()
+                                tokenData = try? await APIClient.shared.subsonicToken()
+                                message = L10n.t("已吊销", "失効しました")
+                            } catch {
+                                message = error.localizedDescription
+                            }
                         }
                     }
+                    .disabled(isMutating)
                 }
             } else if isLoading {
                 ProgressView()
@@ -750,17 +907,23 @@ struct CommunityPoolView: View {
     @State private var loadError: String?
 
     @State private var activeQrSession: QrCreateData?
+    @State private var activeQrUIImage: UIImage?
     @State private var activeQrPlatform: String?
     @State private var extractedQrURL: String?
     @State private var qrStatusText: String?
     @State private var isCreatingQr = false
     @State private var showQrFallback = false
+    @State private var isViewVisible = false
+    @State private var qrLaunchTask: Task<Void, Never>?
     @State private var pollTask: Task<Void, Never>?
+    @State private var activePollToken: UUID?
+    @State private var reloadRequestId = 0
 
     @State private var showManualCookie = false
     @State private var selectedPlatform = "qqmusic"
     @State private var cookieInput = ""
     @State private var isAnonymous = false
+    @State private var isSubmittingCookie = false
     @State private var statusMessage: String?
 
     var body: some View {
@@ -869,23 +1032,25 @@ struct CommunityPoolView: View {
                 if activeQrSession != nil || extractedQrURL != nil {
                     HStack(spacing: 12) {
                         Button(L10n.t("重新跳转授权", "もう一度アプリを開く")) {
-                            guard let plat = activeQrPlatform else { return }
-                            let uiImage = activeQrSession?.qrImage.flatMap { decodeBase64Image($0) }
+                            guard !isCreatingQr, let plat = activeQrPlatform else { return }
+                            let uiImage = activeQrUIImage
                             let qrURL = extractedQrURL
                             Task {
                                 let result = await launchPlatformLogin(platform: plat, qrURLString: qrURL, qrImage: uiImage)
+                                guard isViewVisible else { return }
                                 applyLaunchResult(result)
                             }
                         }
                         .font(.caption)
                         .buttonStyle(.borderless)
+                        .disabled(isCreatingQr)
 
-                        if let imgB64 = activeQrSession?.qrImage,
-                           let uiImage = decodeBase64Image(imgB64) {
+                        if let uiImage = activeQrUIImage {
                             Spacer()
                             Button(L10n.t("保存二维码", "QR保存")) {
                                 Task {
                                     let saved = await saveQRImageToPhotos(uiImage)
+                                    guard isViewVisible else { return }
                                     statusMessage = saved
                                         ? L10n.t("已保存高清二维码到相册", "高画質QRコードを写真に保存しました")
                                         : L10n.t("保存失败，请在系统设置中允许写入相册权限", "保存できませんでした。設定で写真への追加権限を許可してください")
@@ -907,7 +1072,7 @@ struct CommunityPoolView: View {
                     }
                 }
 
-                if let imgB64 = activeQrSession?.qrImage, let uiImage = decodeBase64Image(imgB64) {
+                if let uiImage = activeQrUIImage {
                     DisclosureGroup(L10n.t("查看二维码备用", "QRコードを表示 (予備)"), isExpanded: $showQrFallback) {
                         HStack {
                             Spacer()
@@ -939,24 +1104,32 @@ struct CommunityPoolView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Toggle(L10n.t("匿名贡献", "匿名で貢献"), isOn: $isAnonymous)
-                    Button(L10n.t("提交 Cookie", "Cookieを送信")) {
+                    Button(isSubmittingCookie ? L10n.t("提交中...", "送信中...") : L10n.t("提交 Cookie", "Cookieを送信")) {
+                        let plat = selectedPlatform
+                        let cookie = cookieInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let anon = isAnonymous
+                        guard !cookie.isEmpty, !isSubmittingCookie else { return }
+                        isSubmittingCookie = true
                         Task {
+                            defer { isSubmittingCookie = false }
                             do {
                                 let res = try await APIClient.shared.shareCookie(
-                                    platform: selectedPlatform,
-                                    cookie: cookieInput,
-                                    isAnonymous: isAnonymous
+                                    platform: plat,
+                                    cookie: cookie,
+                                    isAnonymous: anon
                                 )
+                                guard isViewVisible else { return }
                                 cookieInput = ""
                                 statusMessage = res.message ?? L10n.t("提交成功", "送信しました")
                                 await reloadAll()
                                 await auth.refreshQuota()
                             } catch {
+                                guard isViewVisible else { return }
                                 statusMessage = error.localizedDescription
                             }
                         }
                     }
-                    .disabled(cookieInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(isSubmittingCookie || cookieInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
 
@@ -971,12 +1144,20 @@ struct CommunityPoolView: View {
         .refreshable {
             await reloadAll()
         }
+        .onAppear {
+            isViewVisible = true
+        }
         .task {
             await reloadAll()
         }
         .onDisappear {
+            isViewVisible = false
+            qrLaunchTask?.cancel()
+            qrLaunchTask = nil
             pollTask?.cancel()
             pollTask = nil
+            activePollToken = nil
+            isCreatingQr = false
         }
     }
 
@@ -1005,54 +1186,85 @@ struct CommunityPoolView: View {
     }
 
     private func reloadAll() async {
+        reloadRequestId += 1
+        let reqId = reloadRequestId
+        let isAuthed = auth.isAuthenticated
         isLoading = true
         loadError = nil
-        defer { isLoading = false }
+        defer {
+            if reqId == reloadRequestId {
+                isLoading = false
+            }
+        }
         do {
-            async let poolReq = APIClient.shared.communityPool()
-            let loadedPool = try await poolReq
+            let loadedPool = try await APIClient.shared.communityPool()
+            guard !Task.isCancelled, reqId == reloadRequestId else { return }
             pool = loadedPool
         } catch {
+            guard !Task.isCancelled, reqId == reloadRequestId, !isProfileCancellationError(error) else { return }
             loadError = error.localizedDescription
         }
-        if auth.isAuthenticated {
-            myHealth = try? await APIClient.shared.communityMyHealth()
+        if isAuthed, !Task.isCancelled, reqId == reloadRequestId {
+            let health = try? await APIClient.shared.communityMyHealth()
+            if !Task.isCancelled, reqId == reloadRequestId {
+                myHealth = health
+            }
         }
     }
 
     private func startOneTapLogin(platform: String) {
+        qrLaunchTask?.cancel()
+        qrLaunchTask = nil
         pollTask?.cancel()
         pollTask = nil
+        activePollToken = nil
+
         isCreatingQr = true
         activeQrPlatform = platform
         extractedQrURL = nil
         activeQrSession = nil
+        activeQrUIImage = nil
         qrStatusText = L10n.t("正在创建授权会话...", "認証セッションを作成中...")
 
-        Task {
+        qrLaunchTask = Task {
             defer { isCreatingQr = false }
             do {
                 let session = try await APIClient.shared.createCommunityQr(platform: platform)
+                guard !Task.isCancelled, isViewVisible else { return }
                 activeQrSession = session
                 guard !session.sessionId.isEmpty else {
                     qrStatusText = L10n.t("未获取到有效会话 ID", "有効なセッションIDを取得できませんでした")
                     return
                 }
 
-                let uiImage = session.qrImage.flatMap { decodeBase64Image($0) }
-                let payloadURL = session.qrImage.flatMap { extractQRCodePayload(fromBase64: $0) }
+                let qrData = session.qrImage.flatMap { decodeProfileBase64Data($0) }
+                let uiImage = qrData.flatMap { UIImage(data: $0) }
+                activeQrUIImage = uiImage
+
+                let payloadURL: String?
+                if let qrData = qrData {
+                    payloadURL = await Task.detached(priority: .userInitiated) {
+                        extractProfileQRPayload(from: qrData)
+                    }.value
+                } else {
+                    payloadURL = nil
+                }
+                guard !Task.isCancelled, isViewVisible else { return }
                 extractedQrURL = payloadURL
 
                 if payloadURL != nil || uiImage != nil {
                     let result = await launchPlatformLogin(platform: platform, qrURLString: payloadURL, qrImage: uiImage)
+                    guard !Task.isCancelled, isViewVisible else { return }
                     applyLaunchResult(result)
                 } else {
                     showQrFallback = true
                     qrStatusText = session.tip ?? L10n.t("请使用二维码或稍后重试，正在轮询结果...", "QRコードで確認してください。結果を待機中...")
                 }
 
+                guard !Task.isCancelled, isViewVisible else { return }
                 startPolling(platform: platform, sessionId: session.sessionId)
             } catch {
+                guard !Task.isCancelled, isViewVisible, !isProfileCancellationError(error) else { return }
                 qrStatusText = L10n.t("发起失败: \(error.localizedDescription)", "開始に失敗しました: \(error.localizedDescription)")
             }
         }
@@ -1060,18 +1272,27 @@ struct CommunityPoolView: View {
 
     private func startPolling(platform: String, sessionId: String) {
         pollTask?.cancel()
+        guard isViewVisible else {
+            pollTask = nil
+            activePollToken = nil
+            return
+        }
+        let token = UUID()
+        activePollToken = token
         pollTask = Task {
             for _ in 0..<90 {
-                if Task.isCancelled { return }
+                if Task.isCancelled || !isViewVisible || activePollToken != token { return }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if Task.isCancelled { return }
+                if Task.isCancelled || !isViewVisible || activePollToken != token { return }
                 do {
                     let res = try await APIClient.shared.pollCommunityQr(platform: platform, sessionId: sessionId)
+                    guard !Task.isCancelled, isViewVisible, activePollToken == token else { return }
                     let st = res.status.lowercased()
                     if st == "success" || st == "confirmed" || st == "done" {
                         qrStatusText = res.message ?? L10n.t("授权贡献 VIP 成功！", "VIP共有アカウントの連携が完了しました！")
                         statusMessage = res.saved?.accountLabel.map { L10n.t("已绑定贡献账号: \($0)", "連携アカウント: \($0)") } ?? qrStatusText
                         pollTask = nil
+                        activePollToken = nil
                         await reloadAll()
                         await auth.refreshQuota()
                         await auth.refreshAuth()
@@ -1079,6 +1300,7 @@ struct CommunityPoolView: View {
                     } else if st == "expired" || st == "failed" || st == "rejected" || st == "timeout" || st == "used" || st == "canceled" || st == "cancelled" {
                         qrStatusText = res.message ?? L10n.t("授权已过期或已拒绝 (\(st))", "セッションが期限切れまたは拒否されました (\(st))")
                         pollTask = nil
+                        activePollToken = nil
                         return
                     } else if st == "scanned" {
                         qrStatusText = res.message ?? L10n.t("已确认打开，请在 App 内点击确认登录...", "読み取り済みです。アプリ内で承認してください...")
@@ -1087,22 +1309,11 @@ struct CommunityPoolView: View {
                     // Continue polling on transient network error
                 }
             }
+            guard !Task.isCancelled, isViewVisible, activePollToken == token else { return }
             qrStatusText = L10n.t("等待授权超时，请重新点击发起。", "タイムアウトしました。再度お試しください。")
             pollTask = nil
+            activePollToken = nil
         }
-    }
-
-    private func decodeBase64Image(_ raw: String) -> UIImage? {
-        let cleaned: String
-        if let comma = raw.firstIndex(of: ",") {
-            cleaned = String(raw[raw.index(after: comma)...])
-        } else {
-            cleaned = raw
-        }
-        guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters) else {
-            return nil
-        }
-        return UIImage(data: data)
     }
 
     private func percentEncodeURIComponent(_ value: String) -> String {
@@ -1110,44 +1321,12 @@ struct CommunityPoolView: View {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    private func detectQR(in ciImage: CIImage) -> String? {
-        guard let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
-            return nil
-        }
-        let features = detector.features(in: ciImage)
-        for feature in features {
-            if let qr = feature as? CIQRCodeFeature,
-               let msg = qr.messageString?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !msg.isEmpty {
-                return msg
-            }
-        }
-        return nil
-    }
-
-    private func renderPaddedQRImage(from uiImg: UIImage) -> UIImage {
-        let canvasSize = CGSize(width: 600, height: 600)
-        let padding: CGFloat = 48
-        let renderer = UIGraphicsImageRenderer(size: canvasSize)
-        return renderer.image { ctx in
-            UIColor.white.setFill()
-            ctx.fill(CGRect(origin: .zero, size: canvasSize))
-            ctx.cgContext.interpolationQuality = .none
-            uiImg.draw(in: CGRect(
-                x: padding,
-                y: padding,
-                width: canvasSize.width - padding * 2,
-                height: canvasSize.height - padding * 2
-            ))
-        }
-    }
-
     private func saveQRImageToPhotos(_ image: UIImage) async -> Bool {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             return false
         }
-        let padded = renderPaddedQRImage(from: image)
+        let padded = renderPaddedProfileQRImage(from: image)
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest.creationRequestForAsset(from: padded)
@@ -1204,32 +1383,6 @@ struct CommunityPoolView: View {
             }
         }
         return raw
-    }
-
-    private func extractQRCodePayload(fromBase64 raw: String) -> String? {
-        let cleaned: String
-        if let comma = raw.firstIndex(of: ",") {
-            cleaned = String(raw[raw.index(after: comma)...])
-        } else {
-            cleaned = raw
-        }
-        guard let data = Data(base64Encoded: cleaned, options: .ignoreUnknownCharacters) else {
-            return nil
-        }
-
-        if let uiImg = UIImage(data: data) {
-            let rendered = renderPaddedQRImage(from: uiImg)
-            if let ci = CIImage(image: rendered),
-               let payload = detectQR(in: ci) {
-                return payload
-            }
-        }
-
-        if let rawCI = CIImage(data: data),
-           let payload = detectQR(in: rawCI) {
-            return payload
-        }
-        return nil
     }
 
     private func applyLaunchResult(_ result: AppLoginLaunchResult) {
@@ -1299,7 +1452,12 @@ struct CommunityPoolView: View {
 
             if let scanURL = URL(string: "mqqapi://qrcode/scan_qrcode?version=1&src_type=app"),
                UIApplication.shared.canOpenURL(scanURL) {
-                let saved = qrImage != nil ? await saveQRImageToPhotos(qrImage!) : false
+                let saved: Bool
+                if let qrImage = qrImage {
+                    saved = await saveQRImageToPhotos(qrImage)
+                } else {
+                    saved = false
+                }
                 if await UIApplication.shared.open(scanURL, options: [:]) {
                     return saved
                         ? .savedToPhotosAndOpenedScanner(appName: "QQ")
@@ -1329,7 +1487,12 @@ struct CommunityPoolView: View {
         }
 
         if lowerPlat == "neteasemusic" || lowerPlat == "netease" {
-            let saved = qrImage != nil ? await saveQRImageToPhotos(qrImage!) : false
+            let saved: Bool
+            if let qrImage = qrImage {
+                saved = await saveQRImageToPhotos(qrImage)
+            } else {
+                saved = false
+            }
             for candidate in ["orpheus://scancode", "orpheus://"] {
                 if let url = URL(string: candidate),
                    UIApplication.shared.canOpenURL(url),
@@ -1344,7 +1507,12 @@ struct CommunityPoolView: View {
         }
 
         if lowerPlat == "qqmusic_wx" {
-            let saved = qrImage != nil ? await saveQRImageToPhotos(qrImage!) : false
+            let saved: Bool
+            if let qrImage = qrImage {
+                saved = await saveQRImageToPhotos(qrImage)
+            } else {
+                saved = false
+            }
             if let url = URL(string: "weixin://dl/scan"),
                UIApplication.shared.canOpenURL(url),
                await UIApplication.shared.open(url, options: [:]) {

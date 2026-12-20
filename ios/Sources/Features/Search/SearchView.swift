@@ -18,6 +18,45 @@ enum SearchSegment: String, CaseIterable, Identifiable {
     }
 }
 
+private struct SearchIndexedTrack: Identifiable {
+    let id: String
+    let index: Int
+    let track: TrackDto
+}
+
+private func makeSearchIndexedTracks(_ tracks: [TrackDto]) -> [SearchIndexedTrack] {
+    var counts: [String: Int] = [:]
+    counts.reserveCapacity(tracks.count)
+    return tracks.enumerated().map { idx, track in
+        let base = track.id
+        let occ = counts[base, default: 0]
+        counts[base] = occ + 1
+        return SearchIndexedTrack(id: "\(base)#\(occ)", index: idx, track: track)
+    }
+}
+
+private struct SearchUniqueItem<Value>: Identifiable {
+    let id: String
+    let value: Value
+}
+
+private func makeSearchUniqueItems<Value>(_ items: [Value], key: (Value) -> String) -> [SearchUniqueItem<Value>] {
+    var counts: [String: Int] = [:]
+    counts.reserveCapacity(items.count)
+    return items.map { item in
+        let base = key(item)
+        let occ = counts[base, default: 0]
+        counts[base] = occ + 1
+        return SearchUniqueItem(id: "\(base)#\(occ)", value: item)
+    }
+}
+
+private func isSearchCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    return (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+}
+
 struct SearchView: View {
     @EnvironmentObject private var auth: AuthStore
     @EnvironmentObject private var settings: AppSettings
@@ -36,6 +75,9 @@ struct SearchView: View {
     @State private var hasSearched = false
     @State private var errorMessage: String?
     @State private var sheetTrack: TrackDto?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var searchRequestId = 0
+    @State private var historyRequestId = 0
 
     var body: some View {
         NavigationStack {
@@ -53,9 +95,11 @@ struct SearchView: View {
                         HStack(spacing: 8) {
                             ForEach(MusicPlatform.allCases) { plat in
                                 Button {
+                                    let isSame = selectedPlatform == plat
                                     selectedPlatform = plat
-                                    if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        Task { await performSearch() }
+                                    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty && (!isSame || errorMessage != nil || !hasSearched) {
+                                        triggerSearch()
                                     }
                                 } label: {
                                     Text(plat.displayName)
@@ -81,7 +125,7 @@ struct SearchView: View {
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                         Button(L10n.t("重试", "再試行")) {
-                            Task { await performSearch() }
+                            triggerSearch()
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -98,15 +142,42 @@ struct SearchView: View {
                     : L10n.t("搜索歌曲、歌手、专辑、歌单...", "曲名、アーティスト、アルバム、プレイリストを検索...")
             )
             .onSubmit(of: .search) {
-                Task { await performSearch() }
+                triggerSearch()
+            }
+            .onChange(of: query) { newQuery in
+                let trimmed = newQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    searchTask?.cancel()
+                    searchTask = nil
+                    searchRequestId += 1
+                    isSearching = false
+                    hasSearched = false
+                    errorMessage = nil
+                    trackResults = []
+                    playlistResults = []
+                    artistResults = []
+                    parsedTrack = nil
+                }
             }
             .onChange(of: segment) { _ in
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Task { await performSearch() }
+                    triggerSearch()
+                } else {
+                    searchTask?.cancel()
+                    searchTask = nil
+                    searchRequestId += 1
+                    isSearching = false
+                    errorMessage = nil
+                    hasSearched = false
                 }
             }
             .onChange(of: settings.defaultSearchPlatform) { newPlatform in
                 selectedPlatform = newPlatform
+            }
+            .onDisappear {
+                searchTask?.cancel()
+                searchTask = nil
+                isSearching = false
             }
             .sheet(item: $sheetTrack) { t in
                 AddToPlaylistSheet(track: t)
@@ -123,22 +194,23 @@ struct SearchView: View {
     private var resultsContent: some View {
         switch segment {
         case .songs:
-            if trackResults.isEmpty && query.isEmpty {
+            if trackResults.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 searchHistoryView
             } else if trackResults.isEmpty && hasSearched {
                 EmptyStateView(
-                    systemImage: "music.magnifyingglass",
+                    systemImage: "magnifyingglass",
                     title: L10n.t("未找到相关歌曲", "該当する楽曲が見つかりません"),
                     subtitle: L10n.t("尝试更换关键词或切换全平台搜索", "別のキーワードや全プラットフォーム検索をお試しください")
                 )
                 .frame(maxHeight: .infinity)
             } else {
+                let rows = makeSearchIndexedTracks(trackResults)
                 List {
-                    ForEach(Array(trackResults.enumerated()), id: \.offset) { idx, track in
+                    ForEach(rows) { item in
                         TrackRowView(
-                            track: track,
-                            index: idx,
-                            onTap: { AudioPlayerManager.shared.play(track: track, in: trackResults) },
+                            track: item.track,
+                            index: item.index,
+                            onTap: { AudioPlayerManager.shared.play(track: item.track, in: trackResults) },
                             onAddToPlaylist: { sheetTrack = $0 }
                         )
                     }
@@ -155,8 +227,10 @@ struct SearchView: View {
                 )
                 .frame(maxHeight: .infinity)
             } else {
+                let items = makeSearchUniqueItems(playlistResults) { $0.id }
                 List {
-                    ForEach(playlistResults) { pl in
+                    ForEach(items) { entry in
+                        let pl = entry.value
                         NavigationLink {
                             RemotePlaylistDetailView(
                                 title: pl.title,
@@ -202,8 +276,10 @@ struct SearchView: View {
                 )
                 .frame(maxHeight: .infinity)
             } else {
+                let items = makeSearchUniqueItems(artistResults) { $0.id }
                 List {
-                    ForEach(artistResults) { artist in
+                    ForEach(items) { entry in
+                        let artist = entry.value
                         NavigationLink {
                             ArtistDetailView(artist: artist)
                         } label: {
@@ -263,20 +339,28 @@ struct SearchView: View {
                             .font(.headline)
                         Spacer()
                         Button(L10n.t("清空", "消去")) {
+                            historyRequestId += 1
+                            let previous = historyItems
+                            historyItems = []
                             Task {
-                                _ = try? await APIClient.shared.deleteSearchHistory()
-                                historyItems = []
+                                do {
+                                    _ = try await APIClient.shared.deleteSearchHistory()
+                                } catch {
+                                    historyItems = previous
+                                }
                             }
                         }
                         .font(.caption)
                     }
                     .padding(.horizontal)
 
+                    let uniqueHistory = makeSearchUniqueItems(historyItems) { $0.id }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 8)], alignment: .leading, spacing: 8) {
-                        ForEach(historyItems) { item in
+                        ForEach(uniqueHistory) { entry in
+                            let item = entry.value
                             Button {
                                 query = item.keyword
-                                Task { await performSearch() }
+                                triggerSearch()
                             } label: {
                                 Text(item.keyword)
                                     .font(.subheadline)
@@ -303,8 +387,21 @@ struct SearchView: View {
         .miniPlayerBottomInset()
     }
 
+    private func triggerSearch() {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        searchTask?.cancel()
+        searchTask = Task {
+            await performSearch()
+        }
+    }
+
     private func loadSearchHistory() async {
-        if let res = try? await APIClient.shared.searchHistory() {
+        historyRequestId += 1
+        let reqId = historyRequestId
+        if let res = try? await APIClient.shared.searchHistory(),
+           !Task.isCancelled,
+           reqId == historyRequestId {
             historyItems = res.items
         }
     }
@@ -313,29 +410,49 @@ struct SearchView: View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        searchRequestId += 1
+        let reqId = searchRequestId
+        let targetSegment = segment
+        let targetPlatform = selectedPlatform.rawValue
+        let preferredQuality = settings.preferredPlayQuality
+        let isAuthed = auth.isAuthenticated
+
         isSearching = true
         hasSearched = true
         errorMessage = nil
-        defer { isSearching = false }
+        defer {
+            if reqId == searchRequestId {
+                isSearching = false
+            }
+        }
 
         do {
-            switch segment {
+            switch targetSegment {
             case .songs:
-                let res = try await APIClient.shared.searchMusic(query: trimmed, platform: selectedPlatform.rawValue, limit: 40)
+                let res = try await APIClient.shared.searchMusic(query: trimmed, platform: targetPlatform, limit: 40)
+                guard !Task.isCancelled, reqId == searchRequestId else { return }
                 trackResults = res.items
             case .playlists:
-                let res = try await APIClient.shared.searchPlaylists(query: trimmed, platform: selectedPlatform.rawValue, limit: 30)
+                let res = try await APIClient.shared.searchPlaylists(query: trimmed, platform: targetPlatform, limit: 30)
+                guard !Task.isCancelled, reqId == searchRequestId else { return }
                 playlistResults = res.items
             case .artists:
-                let res = try await APIClient.shared.searchArtists(query: trimmed, platform: selectedPlatform.rawValue, limit: 30)
+                let res = try await APIClient.shared.searchArtists(query: trimmed, platform: targetPlatform, limit: 30)
+                guard !Task.isCancelled, reqId == searchRequestId else { return }
                 artistResults = res.items
             case .parse:
-                parsedTrack = try await APIClient.shared.parseLink(text: trimmed, preferredQuality: settings.preferredPlayQuality)
+                let parsed = try await APIClient.shared.parseLink(text: trimmed, preferredQuality: preferredQuality)
+                guard !Task.isCancelled, reqId == searchRequestId else { return }
+                parsedTrack = parsed
             }
-            if auth.isAuthenticated {
-                await loadSearchHistory()
+            if reqId == searchRequestId {
+                isSearching = false
+            }
+            if isAuthed, !Task.isCancelled, reqId == searchRequestId {
+                Task { await loadSearchHistory() }
             }
         } catch {
+            guard !Task.isCancelled, reqId == searchRequestId, !isSearchCancellationError(error) else { return }
             errorMessage = error.localizedDescription
         }
     }

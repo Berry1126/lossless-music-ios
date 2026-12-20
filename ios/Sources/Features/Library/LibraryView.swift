@@ -1,8 +1,39 @@
 import SwiftUI
 
+private struct LibraryIndexedTrack: Identifiable {
+    let id: String
+    let index: Int
+    let track: TrackDto
+}
+
+private func makeLibraryIndexedTracks(_ tracks: [TrackDto]) -> [LibraryIndexedTrack] {
+    var counts: [String: Int] = [:]
+    counts.reserveCapacity(tracks.count)
+    return tracks.enumerated().map { idx, track in
+        let base = track.id
+        let occ = counts[base, default: 0]
+        counts[base] = occ + 1
+        return LibraryIndexedTrack(id: "\(base)#\(occ)", index: idx, track: track)
+    }
+}
+
+private struct LibraryDownloadCountLabel: View {
+    @ObservedObject private var downloads = DownloadManager.shared
+
+    var body: some View {
+        Text(L10n.t("\(downloads.downloadedFiles.count) 首", "\(downloads.downloadedFiles.count) 曲"))
+            .foregroundColor(.secondary)
+    }
+}
+
+private func isLibraryCancellationError(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    return (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorCancelled
+}
+
 struct LibraryView: View {
     @EnvironmentObject private var auth: AuthStore
-    @EnvironmentObject private var downloads: DownloadManager
 
     @State private var showCreateSheet = false
     @State private var showImportSheet = false
@@ -10,6 +41,8 @@ struct LibraryView: View {
     @State private var newPlaylistDesc = ""
     @State private var importURL = ""
     @State private var importName = ""
+    @State private var isCreatingPlaylist = false
+    @State private var isImportingPlaylist = false
     @State private var statusMessage: String?
 
     var body: some View {
@@ -23,8 +56,7 @@ struct LibraryView: View {
                             HStack {
                                 Text(L10n.t("本地下载", "ダウンロード済み"))
                                 Spacer()
-                                Text(L10n.t("\(downloads.downloadedFiles.count) 首", "\(downloads.downloadedFiles.count) 曲"))
-                                    .foregroundColor(.secondary)
+                                LibraryDownloadCountLabel()
                             }
                         } icon: {
                             Image(systemName: "arrow.down.circle.fill")
@@ -97,10 +129,24 @@ struct LibraryView: View {
                             }
                         }
                         .onDelete { offsets in
+                            let targets = offsets.compactMap { idx -> UserPlaylistDto? in
+                                guard auth.playlists.indices.contains(idx) else { return nil }
+                                return auth.playlists[idx]
+                            }
+                            guard !targets.isEmpty else { return }
                             Task {
-                                for idx in offsets {
-                                    let target = auth.playlists[idx]
-                                    _ = try? await APIClient.shared.deletePlaylist(id: target.id)
+                                var firstError: String?
+                                for target in targets {
+                                    do {
+                                        _ = try await APIClient.shared.deletePlaylist(id: target.id)
+                                    } catch {
+                                        if firstError == nil {
+                                            firstError = error.localizedDescription
+                                        }
+                                    }
+                                }
+                                if let firstError = firstError {
+                                    statusMessage = firstError
                                 }
                                 await auth.refreshPlaylists()
                             }
@@ -169,19 +215,24 @@ struct LibraryView: View {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(L10n.t("创建", "作成")) {
                                 let name = newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !name.isEmpty else { return }
+                                let desc = newPlaylistDesc.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !name.isEmpty, !isCreatingPlaylist else { return }
+                                isCreatingPlaylist = true
+                                newPlaylistName = ""
+                                newPlaylistDesc = ""
                                 showCreateSheet = false
                                 Task {
+                                    defer { isCreatingPlaylist = false }
                                     do {
-                                        _ = try await APIClient.shared.createPlaylist(name: name, description: newPlaylistDesc)
-                                        newPlaylistName = ""
-                                        newPlaylistDesc = ""
+                                        _ = try await APIClient.shared.createPlaylist(name: name, description: desc)
+                                        statusMessage = L10n.t("已创建歌单「\(name)」", "プレイリスト「\(name)」を作成しました")
                                         await auth.refreshPlaylists()
                                     } catch {
                                         statusMessage = error.localizedDescription
                                     }
                                 }
                             }
+                            .disabled(newPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isCreatingPlaylist)
                         }
                     }
                 }
@@ -205,16 +256,19 @@ struct LibraryView: View {
                         ToolbarItem(placement: .confirmationAction) {
                             Button(L10n.t("导入", "取り込む")) {
                                 let urlStr = importURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !urlStr.isEmpty else { return }
+                                let customName = importName.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !urlStr.isEmpty, !isImportingPlaylist else { return }
+                                isImportingPlaylist = true
+                                importURL = ""
+                                importName = ""
                                 showImportSheet = false
                                 Task {
+                                    defer { isImportingPlaylist = false }
                                     do {
                                         let res = try await APIClient.shared.importPlaylist(
                                             url: urlStr,
-                                            name: importName.isEmpty ? nil : importName
+                                            name: customName.isEmpty ? nil : customName
                                         )
-                                        importURL = ""
-                                        importName = ""
                                         let count = res.added ?? res.total ?? 0
                                         statusMessage = L10n.t("已导入 \(count) 首曲目", "\(count) 曲を取り込みました")
                                         await auth.refreshPlaylists()
@@ -223,6 +277,7 @@ struct LibraryView: View {
                                     }
                                 }
                             }
+                            .disabled(importURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isImportingPlaylist)
                         }
                     }
                 }
@@ -236,6 +291,7 @@ struct FavoritesListView: View {
     @State private var sheetTrack: TrackDto?
 
     var body: some View {
+        let rows = makeLibraryIndexedTracks(auth.favoriteTracks)
         List {
             if !auth.favoriteTracks.isEmpty {
                 Button {
@@ -248,11 +304,11 @@ struct FavoritesListView: View {
                         .foregroundColor(.accentColor)
                 }
             }
-            ForEach(Array(auth.favoriteTracks.enumerated()), id: \.offset) { idx, track in
+            ForEach(rows) { item in
                 TrackRowView(
-                    track: track,
-                    index: idx,
-                    onTap: { AudioPlayerManager.shared.play(track: track, in: auth.favoriteTracks) },
+                    track: item.track,
+                    index: item.index,
+                    onTap: { AudioPlayerManager.shared.play(track: item.track, in: auth.favoriteTracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
@@ -280,22 +336,35 @@ struct PlayHistoryView: View {
     @State private var sheetTrack: TrackDto?
 
     var body: some View {
+        let rows = makeLibraryIndexedTracks(tracks)
         List {
-            ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+            ForEach(rows) { item in
                 TrackRowView(
-                    track: track,
-                    index: idx,
-                    onTap: { AudioPlayerManager.shared.play(track: track, in: tracks) },
+                    track: item.track,
+                    index: item.index,
+                    onTap: { AudioPlayerManager.shared.play(track: item.track, in: tracks) },
                     onAddToPlaylist: { sheetTrack = $0 }
                 )
             }
             .onDelete { offsets in
+                let targetKeys = offsets.compactMap { idx -> String? in
+                    guard tracks.indices.contains(idx) else { return nil }
+                    return tracks[idx].effectiveTrackKey
+                }
+                guard !targetKeys.isEmpty else { return }
+                tracks.remove(atOffsets: offsets)
                 Task {
-                    for idx in offsets {
-                        let key = tracks[idx].effectiveTrackKey
-                        _ = try? await APIClient.shared.deletePlayHistory(trackKey: key)
+                    var failed = false
+                    for key in targetKeys {
+                        do {
+                            _ = try await APIClient.shared.deletePlayHistory(trackKey: key)
+                        } catch {
+                            failed = true
+                        }
                     }
-                    tracks.remove(atOffsets: offsets)
+                    if failed {
+                        await loadHistory()
+                    }
                 }
             }
         }
@@ -306,9 +375,14 @@ struct PlayHistoryView: View {
             if !tracks.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(L10n.t("清空", "消去")) {
+                        let previous = tracks
+                        tracks = []
                         Task {
-                            _ = try? await APIClient.shared.deletePlayHistory()
-                            tracks = []
+                            do {
+                                _ = try await APIClient.shared.deletePlayHistory()
+                            } catch {
+                                tracks = previous
+                            }
                         }
                     }
                 }
@@ -321,15 +395,26 @@ struct PlayHistoryView: View {
                 Text(L10n.t("暂无播放记录", "再生履歴がありません")).foregroundColor(.secondary)
             }
         }
+        .refreshable {
+            await loadHistory()
+        }
         .sheet(item: $sheetTrack) { t in
             AddToPlaylistSheet(track: t)
         }
         .task {
-            isLoading = true
-            defer { isLoading = false }
-            if let res = try? await APIClient.shared.playHistory() {
-                tracks = res.items
-            }
+            await loadHistory()
+        }
+    }
+
+    private func loadHistory() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let res = try await APIClient.shared.playHistory()
+            guard !Task.isCancelled else { return }
+            tracks = res.items
+        } catch {
+            if isLibraryCancellationError(error) { return }
         }
     }
 }
