@@ -62,57 +62,154 @@ struct AuthSheetView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Picker(L10n.t("模式", "モード"), selection: $isRegisterMode) {
-                    Text(L10n.t("登录", "ログイン")).tag(false)
-                    Text(L10n.t("注册", "新規登録")).tag(true)
-                }
-                .pickerStyle(.segmented)
+            ScrollView {
+                VStack(spacing: 20) {
+                    // Welcoming brand header
+                    VStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [.accentColor, .purple],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 60, height: 60)
+                                .shadow(color: Color.accentColor.opacity(0.35), radius: 12, y: 6)
+                            Image(systemName: "waveform")
+                                .font(.system(size: 28, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        Text(isRegisterMode ? L10n.t("创建账号", "アカウント作成") : L10n.t("欢迎回来", "おかえりなさい"))
+                            .font(.title2.bold())
+                            .foregroundColor(.primary)
+                        Text(L10n.t("同步云端歌单、收藏与无损播放配额", "プレイリスト・お気に入り・ロスレス再生枠を同期"))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.top, 8)
 
-                Section(L10n.t("本地账号", "ローカルアカウント")) {
-                    TextField(L10n.t("用户名 / 账号", "ユーザー名 / アカウント"), text: $account)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField(L10n.t("密码", "パスワード"), text: $password)
-                    if isRegisterMode {
-                        TextField(L10n.t("昵称 (可选)", "ニックネーム (任意)"), text: $nickname)
-                        TextField(L10n.t("邀请码 (按服务器要求)", "招待コード (サーバー設定による)"), text: $inviteCode)
-                            .textInputAutocapitalization(.never)
+                    // Prominent OAuth quick-login buttons
+                    VStack(spacing: 10) {
+                        oauthButton(
+                            title: L10n.t("使用 LinuxDo 登录", "LinuxDo でログイン"),
+                            systemImage: "globe",
+                            iconTint: .blue,
+                            provider: "linuxdo"
+                        )
+                        oauthButton(
+                            title: L10n.t("使用 GitHub 登录", "GitHub でログイン"),
+                            systemImage: "chevron.left.forwardslash.chevron.right",
+                            iconTint: .primary,
+                            provider: "github"
+                        )
                     }
 
-                    Button(isSubmitting
-                        ? L10n.t("处理中...", "処理中...")
-                        : (isRegisterMode ? L10n.t("注册并登录", "登録してログイン") : L10n.t("立即登录", "ログイン"))
-                    ) {
+                    // Clean divider
+                    HStack(spacing: 12) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.12))
+                            .frame(height: 0.75)
+                        Text(L10n.t("或", "または"))
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.secondary)
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.12))
+                            .frame(height: 0.75)
+                    }
+                    .padding(.horizontal, 4)
+
+                    // Mode toggle
+                    Picker(L10n.t("模式", "モード"), selection: $isRegisterMode) {
+                        Text(L10n.t("登录", "ログイン")).tag(false)
+                        Text(L10n.t("注册", "新規登録")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
+                    // Local account form card
+                    VStack(spacing: 0) {
+                        authInputRow(systemImage: "person") {
+                            TextField(L10n.t("用户名 / 账号", "ユーザー名 / アカウント"), text: $account)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Divider().padding(.leading, 46)
+                        authInputRow(systemImage: "lock") {
+                            SecureField(L10n.t("密码", "パスワード"), text: $password)
+                        }
+                        if isRegisterMode {
+                            Divider().padding(.leading, 46)
+                            authInputRow(systemImage: "face.smiling") {
+                                TextField(L10n.t("昵称 (可选)", "ニックネーム (任意)"), text: $nickname)
+                            }
+                            Divider().padding(.leading, 46)
+                            authInputRow(systemImage: "ticket") {
+                                TextField(L10n.t("邀请码 (按服务器要求)", "招待コード (サーバー設定による)"), text: $inviteCode)
+                                    .textInputAutocapitalization(.never)
+                            }
+                        }
+                    }
+                    .background(Color(.secondarySystemGroupedBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+                    )
+
+                    if let errorMessage = errorMessage {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.red)
+                                .padding(.top, 1)
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundColor(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(Color.red.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.red.opacity(0.28), lineWidth: 0.75)
+                        )
+                    }
+
+                    // Primary submit CTA
+                    let isDisabled = isSubmitting || account.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty
+                    Button {
                         submitLocal()
-                    }
-                    .disabled(isSubmitting || account.isEmpty || password.isEmpty)
-                }
-
-                Section(L10n.t("第三方快捷登录", "外部アカウントログイン")) {
-                    Button {
-                        startOAuth(provider: "linuxdo")
                     } label: {
-                        Label(L10n.t("使用 LinuxDo 登录", "LinuxDo でログイン"), systemImage: "globe")
+                        HStack(spacing: 8) {
+                            if isSubmitting {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            }
+                            Text(isSubmitting
+                                ? L10n.t("处理中...", "処理中...")
+                                : (isRegisterMode ? L10n.t("注册并登录", "登録してログイン") : L10n.t("立即登录", "ログイン"))
+                            )
+                            .font(.headline)
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(isDisabled ? Color.accentColor.opacity(0.45) : Color.accentColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
-                    .disabled(isSubmitting)
-
-                    Button {
-                        startOAuth(provider: "github")
-                    } label: {
-                        Label(L10n.t("使用 GitHub 登录", "GitHub でログイン"), systemImage: "chevron.left.forwardslash.chevron.right")
-                    }
-                    .disabled(isSubmitting)
+                    .disabled(isDisabled)
                 }
-
-                if let errorMessage = errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundColor(.red)
-                    }
-                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
+            .background(Color(.systemGroupedBackground))
             .navigationTitle(isRegisterMode ? L10n.t("注册账号", "新規登録") : L10n.t("登录账号", "ログイン"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -124,6 +221,51 @@ struct AuthSheetView: View {
                 }
             }
         }
+    }
+
+    private func oauthButton(title: String, systemImage: String, iconTint: Color, provider: String) -> some View {
+        Button {
+            startOAuth(provider: provider)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(iconTint)
+                    .frame(width: 28, height: 28)
+                    .background(iconTint.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(Color(.tertiaryLabel))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 50)
+            .background(Color(.secondarySystemGroupedBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isSubmitting)
+    }
+
+    private func authInputRow<Field: View>(systemImage: String, @ViewBuilder field: () -> Field) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.medium))
+                .foregroundColor(.secondary)
+                .frame(width: 22, alignment: .center)
+            field()
+        }
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
     }
 
     private func submitLocal() {
