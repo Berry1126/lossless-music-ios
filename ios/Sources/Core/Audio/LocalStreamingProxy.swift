@@ -12,7 +12,7 @@ final class LocalStreamingProxy: NSObject {
     private var taskToSession: [Int: ProxyStreamSession] = [:]
     private var passthroughTasks: [Int: RangePassthroughBridge] = [:]
     private var urlSession: URLSession!
-    private var listenerReadyWaiters: [(UInt16?) -> Void] = []
+    private var listenerReadyWaiters: [(id: UUID, cb: (UInt16?) -> Void)] = []
 
     private override init() {
         super.init()
@@ -90,9 +90,19 @@ final class LocalStreamingProxy: NSObject {
         matchingBridges.values.forEach { $0.cancel() }
     }
 
+    private static func isListenerReady(_ listener: NWListener?) -> Bool {
+        guard let listener = listener else { return false }
+        switch listener.state {
+        case .ready:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func ensureListenerReady() async -> UInt16? {
         lock.lock()
-        if port > 0, listener?.state == .ready {
+        if port > 0, Self.isListenerReady(listener) {
             let p = port
             lock.unlock()
             return p
@@ -101,83 +111,108 @@ final class LocalStreamingProxy: NSObject {
 
         return await withCheckedContinuation { continuation in
             let resumed = ProxyBoolBox()
+            let waiterId = UUID()
             let finish: (UInt16?) -> Void = { value in
                 if resumed.markDone() {
                     continuation.resume(returning: value)
                 }
             }
 
+            var listenerToStart: NWListener?
+            var immediateWaitersToFail: [(id: UUID, cb: (UInt16?) -> Void)]?
+            var immediatePort: UInt16?
+
             lock.lock()
-            if port > 0, listener?.state == .ready {
-                let p = port
-                lock.unlock()
-                finish(p)
-                return
-            }
+            if port > 0, Self.isListenerReady(listener) {
+                immediatePort = port
+            } else {
+                listenerReadyWaiters.append((id: waiterId, cb: finish))
 
-            listenerReadyWaiters.append(finish)
-
-            if listener == nil {
-                do {
-                    let params = NWParameters.tcp
-                    params.allowLocalEndpointReuse = true
-                    params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host("127.0.0.1"), port: .any)
-                    let newListener = try NWListener(using: params)
-                    newListener.stateUpdateHandler = { [weak self] state in
-                        self?.handleListenerState(state)
+                if listener == nil {
+                    do {
+                        let params = NWParameters.tcp
+                        params.allowLocalEndpointReuse = true
+                        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: NWEndpoint.Host("127.0.0.1"), port: .any)
+                        let newListener = try NWListener(using: params)
+                        newListener.stateUpdateHandler = { [weak self, weak newListener] state in
+                            guard let self = self, let target = newListener else { return }
+                            self.handleListenerState(state, listener: target)
+                        }
+                        newListener.newConnectionHandler = { [weak self] conn in
+                            self?.handleNewConnection(conn)
+                        }
+                        self.listener = newListener
+                        listenerToStart = newListener
+                    } catch {
+                        immediateWaitersToFail = listenerReadyWaiters
+                        listenerReadyWaiters.removeAll()
+                        listener = nil
+                        port = 0
                     }
-                    newListener.newConnectionHandler = { [weak self] conn in
-                        self?.handleNewConnection(conn)
-                    }
-                    self.listener = newListener
-                    newListener.start(queue: queue)
-                } catch {
-                    let waiters = listenerReadyWaiters
-                    listenerReadyWaiters.removeAll()
-                    listener = nil
-                    port = 0
-                    lock.unlock()
-                    waiters.forEach { $0(nil) }
-                    return
                 }
             }
             lock.unlock()
+
+            if let p = immediatePort {
+                finish(p)
+                return
+            }
+            if let waiters = immediateWaitersToFail {
+                waiters.forEach { $0.cb(nil) }
+                return
+            }
+            if let listenerToStart = listenerToStart {
+                listenerToStart.start(queue: queue)
+            }
 
             queue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                 guard let self = self else {
                     finish(nil)
                     return
                 }
+                var listenerToCancel: NWListener?
                 self.lock.lock()
-                let currentPort = (self.port > 0 && self.listener?.state == .ready) ? self.port : nil
-                if currentPort == nil {
-                    self.listenerReadyWaiters.removeAll()
+                let currentPort = (self.port > 0 && Self.isListenerReady(self.listener)) ? self.port : nil
+                self.listenerReadyWaiters.removeAll { $0.id == waiterId }
+                if currentPort == nil && self.listenerReadyWaiters.isEmpty {
+                    listenerToCancel = self.listener
+                    self.listener = nil
+                    self.port = 0
                 }
                 self.lock.unlock()
+                listenerToCancel?.cancel()
                 finish(currentPort)
             }
         }
     }
 
-    private func handleListenerState(_ state: NWListener.State) {
+    private func handleListenerState(_ state: NWListener.State, listener targetListener: NWListener) {
         switch state {
         case .ready:
             lock.lock()
-            let p = listener?.port?.rawValue ?? 0
+            guard listener === targetListener else {
+                lock.unlock()
+                return
+            }
+            let p = targetListener.port?.rawValue ?? 0
             port = p
             let waiters = listenerReadyWaiters
             listenerReadyWaiters.removeAll()
             lock.unlock()
             let resolved: UInt16? = p > 0 ? p : nil
-            waiters.forEach { $0(resolved) }
+            waiters.forEach { $0.cb(resolved) }
         case .failed, .cancelled:
             lock.lock()
+            guard listener === targetListener else {
+                lock.unlock()
+                return
+            }
             listener = nil
             port = 0
             let waiters = listenerReadyWaiters
             listenerReadyWaiters.removeAll()
             lock.unlock()
-            waiters.forEach { $0(nil) }
+            waiters.forEach { $0.cb(nil) }
         default:
             break
         }
@@ -195,7 +230,9 @@ final class LocalStreamingProxy: NSObject {
     private func handleNewConnection(_ conn: NWConnection) {
         conn.stateUpdateHandler = { state in
             switch state {
-            case .cancelled, .failed:
+            case .failed:
+                conn.cancel()
+            case .cancelled:
                 break
             default:
                 break
@@ -282,6 +319,9 @@ final class LocalStreamingProxy: NSObject {
                 conn.cancel()
                 return
             }
+            if Self.isConnectionClosed(conn) {
+                return
+            }
             if snap.isCancelled || snap.failedError != nil {
                 self.sendSimpleStatus("502 Bad Gateway", on: conn)
                 return
@@ -365,6 +405,11 @@ final class LocalStreamingProxy: NSObject {
         )
 
         lock.lock()
+        guard sessions[session.id] != nil else {
+            lock.unlock()
+            conn.cancel()
+            return
+        }
         passthroughTasks[dataTask.taskIdentifier] = bridge
         lock.unlock()
 
@@ -409,7 +454,11 @@ final class LocalStreamingProxy: NSObject {
         if let pr = range, snap.totalLength > 0 {
             startOffset = pr.start
             endOffsetInclusive = min(pr.end, snap.totalLength - 1)
-            let len = max(0, endOffsetInclusive - startOffset + 1)
+            guard endOffsetInclusive >= startOffset else {
+                sendSimpleStatus("416 Range Not Satisfiable", extraHeaders: ["Content-Range: bytes */\(snap.totalLength)"], on: conn)
+                return
+            }
+            let len = endOffsetInclusive - startOffset + 1
             headerText = "HTTP/1.1 206 Partial Content\r\n"
             headerText += "Content-Type: \(snap.contentType)\r\n"
             headerText += "Accept-Ranges: bytes\r\n"
@@ -425,7 +474,7 @@ final class LocalStreamingProxy: NSObject {
             headerText += "Content-Length: \(snap.totalLength)\r\n"
             headerText += "Connection: \(connectionHeader)\r\n\r\n"
         } else {
-            startOffset = range?.start ?? 0
+            startOffset = 0
             endOffsetInclusive = Int64.max - 1
             headerText = "HTTP/1.1 200 OK\r\n"
             headerText += "Content-Type: \(snap.contentType)\r\n"
@@ -498,6 +547,14 @@ final class LocalStreamingProxy: NSObject {
         if state.cursor >= targetLimit {
             state.close()
             if state.keepAlive && !Self.isConnectionClosed(conn) {
+                conn.stateUpdateHandler = { state in
+                    switch state {
+                    case .failed:
+                        conn.cancel()
+                    default:
+                        break
+                    }
+                }
                 receiveHTTPRequest(on: conn, buffer: Data())
             } else {
                 conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
@@ -529,6 +586,14 @@ final class LocalStreamingProxy: NSObject {
         if snap.isCompleted {
             state.close()
             if state.keepAlive && !Self.isConnectionClosed(conn) {
+                conn.stateUpdateHandler = { state in
+                    switch state {
+                    case .failed:
+                        conn.cancel()
+                    default:
+                        break
+                    }
+                }
                 receiveHTTPRequest(on: conn, buffer: Data())
             } else {
                 conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
@@ -632,6 +697,15 @@ extension LocalStreamingProxy: URLSessionDataDelegate {
                 completionHandler(.cancel)
                 return
             }
+            if http.statusCode == 206 {
+                let cr = http.value(forHTTPHeaderField: "Content-Range") ?? ""
+                let normalized = cr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !normalized.hasPrefix("bytes 0-") {
+                    proxySession.fail(with: URLError(.badServerResponse))
+                    completionHandler(.cancel)
+                    return
+                }
+            }
             var totalLen = http.expectedContentLength
             if totalLen <= 0, let cr = http.value(forHTTPHeaderField: "Content-Range"),
                let slash = cr.lastIndex(of: "/"),
@@ -687,6 +761,7 @@ private final class RangePassthroughBridge {
     private let lock = NSLock()
     private var headersSent = false
     private var isClosed = false
+    private var isCancelled = false
     private var remainingExpectedBytes: Int64 = Int64.max
     private var inFlightBytes: Int = 0
     private var isSuspended = false
@@ -756,7 +831,7 @@ private final class RangePassthroughBridge {
                 h += "Connection: close\r\n\r\n"
                 headerString = h
             } else {
-                expectedToSend = max(0, requestedEnd - requestedStart + 1)
+                expectedToSend = Int64.max
                 var h = "HTTP/1.1 200 OK\r\n"
                 h += "Content-Type: \(contentType)\r\n"
                 h += "Accept-Ranges: bytes\r\n"
@@ -805,12 +880,11 @@ private final class RangePassthroughBridge {
             sliceToSend = allowed == data.count ? data : data.subdata(in: 0..<allowed)
             remainingExpectedBytes -= Int64(allowed)
             inFlightBytes += allowed
-            if inFlightBytes > 1_048_576 && !isSuspended {
-                isSuspended = true
-                shouldSuspend = true
-            }
             if remainingExpectedBytes == 0 {
                 hitLimit = true
+            } else if inFlightBytes > 1_048_576 && !isSuspended {
+                isSuspended = true
+                shouldSuspend = true
             }
         }
         lock.unlock()
@@ -824,6 +898,10 @@ private final class RangePassthroughBridge {
 
         proxyQueue.async { [weak self] in
             guard let self = self else { return }
+            self.lock.lock()
+            let cancelled = self.isCancelled
+            self.lock.unlock()
+            guard !cancelled else { return }
             self.conn.send(content: chunk, completion: .contentProcessed { [weak self] error in
                 guard let self = self else { return }
                 if error != nil {
@@ -861,21 +939,21 @@ private final class RangePassthroughBridge {
         lock.unlock()
 
         if !sentHeaders {
-            failAndSend502(proxy: proxy)
+            send502AndClose(sentHeaders: false)
             return
         }
 
         let cleanSuccess = (error == nil) || finishedExpected
+        let conn = self.conn
         if cleanSuccess {
-            proxyQueue.async { [weak self] in
-                guard let self = self else { return }
-                self.conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
-                    self.conn.cancel()
+            proxyQueue.async {
+                conn.send(content: nil, isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
                 })
             }
         } else {
-            proxyQueue.async { [weak self] in
-                self?.conn.cancel()
+            proxyQueue.async {
+                conn.cancel()
             }
         }
     }
@@ -888,17 +966,22 @@ private final class RangePassthroughBridge {
         }
         let sentHeaders = headersSent
         isClosed = true
+        isCancelled = true
         lock.unlock()
 
+        send502AndClose(sentHeaders: sentHeaders)
+    }
+
+    private func send502AndClose(sentHeaders: Bool) {
         task.cancel()
-        proxyQueue.async { [weak self] in
-            guard let self = self else { return }
+        let conn = self.conn
+        proxyQueue.async {
             if sentHeaders {
-                self.conn.cancel()
+                conn.cancel()
             } else {
                 let text = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                self.conn.send(content: Data(text.utf8), isComplete: true, completion: .contentProcessed { _ in
-                    self.conn.cancel()
+                conn.send(content: Data(text.utf8), isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
                 })
             }
         }
@@ -911,11 +994,13 @@ private final class RangePassthroughBridge {
             return
         }
         isClosed = true
+        isCancelled = true
         lock.unlock()
 
         task.cancel()
-        proxyQueue.async { [weak self] in
-            self?.conn.cancel()
+        let conn = self.conn
+        proxyQueue.async {
+            conn.cancel()
         }
     }
 
@@ -1015,6 +1100,10 @@ private final class ProxyStreamSession {
         self.writeHandle = try? FileHandle(forWritingTo: tmp)
     }
 
+    deinit {
+        try? writeHandle?.close()
+    }
+
     func attachTask(_ task: URLSessionDataTask) {
         lock.lock()
         self.dataTask = task
@@ -1062,6 +1151,10 @@ private final class ProxyStreamSession {
 
     func markHeadersReceived(totalLength: Int64, contentType: String?) {
         lock.lock()
+        guard !isCancelled && !isCompleted && failedError == nil else {
+            lock.unlock()
+            return
+        }
         self.totalLength = totalLength
         if let ct = contentType?.split(separator: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines),
            !ct.isEmpty,
@@ -1087,6 +1180,7 @@ private final class ProxyStreamSession {
     }
 
     func appendData(_ data: Data) {
+        guard !data.isEmpty else { return }
         var progressPair: (Int64, Int64)?
         var taskToCancel: URLSessionDataTask?
         var writeFailed = false
@@ -1178,6 +1272,16 @@ private final class ProxyStreamSession {
             if failedError == nil {
                 failedError = error
             }
+            headersReceived = true
+            let pending = waiters
+            waiters.removeAll()
+            lock.unlock()
+            try? FileManager.default.removeItem(at: partURL)
+            pending.forEach { $0() }
+            return
+        }
+
+        if failedError != nil {
             headersReceived = true
             let pending = waiters
             waiters.removeAll()
@@ -1283,33 +1387,48 @@ private final class ConnectionReaderState {
         self.keepAlive = keepAlive
     }
 
+    deinit {
+        try? handle?.close()
+    }
+
     func readChunk(from url: URL, fallbackURL: URL?, offset: Int64, length: Int) -> Data? {
+        guard offset >= 0, length > 0 else { return nil }
         if handle == nil || (openPath != url.path && openPath != fallbackURL?.path) {
-            try? handle?.close()
-            handle = try? FileHandle(forReadingFrom: url)
-            if handle != nil {
-                openPath = url.path
-            } else if let fb = fallbackURL, let fh = try? FileHandle(forReadingFrom: fb) {
-                handle = fh
-                openPath = fb.path
+            reopenHandle(primary: url, fallback: fallbackURL)
+        }
+        if let h = handle {
+            do {
+                try h.seek(toOffset: UInt64(offset))
+                if let data = try h.read(upToCount: length), !data.isEmpty {
+                    return data
+                }
+            } catch {
+                // Reopen below in case partURL was moved to finalCacheURL.
             }
         }
-        guard let h = handle else { return nil }
+        reopenHandle(primary: url, fallback: fallbackURL)
+        guard let h2 = handle else { return nil }
         do {
-            try h.seek(toOffset: UInt64(offset))
-            return try h.read(upToCount: length)
-        } catch {
-            try? handle?.close()
-            handle = try? FileHandle(forReadingFrom: url)
-            if handle != nil {
-                openPath = url.path
-            } else if let fb = fallbackURL, let fh = try? FileHandle(forReadingFrom: fb) {
-                handle = fh
-                openPath = fb.path
+            try h2.seek(toOffset: UInt64(offset))
+            if let data = try h2.read(upToCount: length), !data.isEmpty {
+                return data
             }
-            guard let h2 = handle else { return nil }
-            try? h2.seek(toOffset: UInt64(offset))
-            return try? h2.read(upToCount: length)
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
+    private func reopenHandle(primary: URL, fallback: URL?) {
+        try? handle?.close()
+        handle = try? FileHandle(forReadingFrom: primary)
+        if handle != nil {
+            openPath = primary.path
+        } else if let fb = fallback, let fh = try? FileHandle(forReadingFrom: fb) {
+            handle = fh
+            openPath = fb.path
+        } else {
+            openPath = nil
         }
     }
 
