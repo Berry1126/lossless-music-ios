@@ -1042,6 +1042,8 @@ struct ChartDetailView: View {
 }
 
 struct RemotePlaylistDetailView: View {
+    private static let trackLimit = 200
+
     let title: String
     let platform: String
     let playlistId: String
@@ -1049,6 +1051,7 @@ struct RemotePlaylistDetailView: View {
 
     @EnvironmentObject private var auth: AuthStore
     @State private var tracks: [TrackDto] = []
+    @State private var totalTrackCount: Int?
     @State private var displayTitle: String = ""
     @State private var isLoading = false
     @State private var isTogglingCollect = false
@@ -1083,6 +1086,16 @@ struct RemotePlaylistDetailView: View {
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
+
+            if !tracks.isEmpty {
+                PlaylistDownloadButton(
+                    tracks: tracks,
+                    hasMoreTracks: totalTrackCount.map { $0 > tracks.count } ?? (tracks.count >= Self.trackLimit)
+                )
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
 
             if let collectMessage = collectMessage, !collectMessage.isEmpty {
                 HStack(spacing: 8) {
@@ -1157,9 +1170,10 @@ struct RemotePlaylistDetailView: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let res = try await APIClient.shared.discoverPlaylist(platform: platform, playlistId: playlistId, limit: 200)
+            let res = try await APIClient.shared.discoverPlaylist(platform: platform, playlistId: playlistId, limit: Self.trackLimit)
             guard !Task.isCancelled else { return }
             tracks = res.items
+            totalTrackCount = res.total
             if let t = res.title, !t.isEmpty {
                 displayTitle = t
             }

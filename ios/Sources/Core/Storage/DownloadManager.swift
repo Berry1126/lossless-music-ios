@@ -1,4 +1,7 @@
+import Combine
 import Foundation
+
+private let maximumConcurrentDownloads = 4
 
 struct ActiveDownloadInfo: Identifiable {
     let id: String
@@ -7,6 +10,8 @@ struct ActiveDownloadInfo: Identifiable {
     let artist: String
     let quality: String
     var progress: Double
+
+    var isQueued: Bool { progress == 0 }
 }
 
 private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDelegate {
@@ -25,7 +30,7 @@ private final class ChunkedFileDownloadWorker: NSObject, URLSessionDownloadDeleg
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 300
-        config.httpMaximumConnectionsPerHost = 4
+        config.httpMaximumConnectionsPerHost = maximumConcurrentDownloads
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 
@@ -173,6 +178,7 @@ final class DownloadManager: ObservableObject {
     private let worker = ChunkedFileDownloadWorker()
     private let ioQueue = DispatchQueue(label: "com.dlmusic.lossless.downloads.io", qos: .utility)
     private var downloadedByKey: [String: LocalAudioFile] = [:]
+    private var pendingDownloads: [(track: TrackDto, quality: String)] = []
     private var activeTasks: [String: Task<Void, Never>] = [:]
     private var activeTaskIDs: [String: UUID] = [:]
     private var lastProgressReportTime: [String: TimeInterval] = [:]
@@ -215,22 +221,41 @@ final class DownloadManager: ObservableObject {
         activeProgress[track.effectiveTrackKey] != nil
     }
 
+    func startPlaylistDownload(tracks: [TrackDto], quality: String) {
+        for track in tracks where !isDownloading(track) && verifiedLocalFile(for: track) == nil {
+            startDownload(track: track, quality: quality)
+        }
+    }
+
     func startDownload(track: TrackDto, quality: String) {
         let key = track.effectiveTrackKey
-        guard activeTasks[key] == nil else { return }
-        let taskId = UUID()
-        activeTaskIDs[key] = taskId
-        lastProgressReportTime[key] = ProcessInfo.processInfo.systemUptime
-        activeProgress[key] = 0.01
+        guard !isDownloading(track) else { return }
+        pendingDownloads.append((track, quality))
+        activeProgress[key] = 0
         activeDownloads[key] = ActiveDownloadInfo(
             id: key,
             trackKey: key,
             title: track.title,
             artist: track.displayArtist,
             quality: quality,
-            progress: 0.01
+            progress: 0
         )
         lastError = nil
+        startQueuedDownloads()
+    }
+
+    private func startQueuedDownloads() {
+        while activeTasks.count < maximumConcurrentDownloads, !pendingDownloads.isEmpty {
+            let next = pendingDownloads.removeFirst()
+            runDownload(track: next.track, quality: next.quality)
+        }
+    }
+
+    private func runDownload(track: TrackDto, quality: String) {
+        let key = track.effectiveTrackKey
+        let taskId = UUID()
+        activeTaskIDs[key] = taskId
+        updateProgress(key: key, taskId: taskId, value: 0.01)
 
         let task = Task { [weak self] in
             guard let self = self else { return }
@@ -241,9 +266,11 @@ final class DownloadManager: ObservableObject {
                     self.activeTasks.removeValue(forKey: key)
                     self.activeTaskIDs.removeValue(forKey: key)
                     self.lastProgressReportTime.removeValue(forKey: key)
+                    self.startQueuedDownloads()
                 }
             }
             do {
+                try Task.checkCancellation()
                 try await self.performDownload(track: track, quality: quality, taskId: taskId)
             } catch {
                 if !Task.isCancelled && self.activeTaskIDs[key] == taskId {
@@ -255,12 +282,14 @@ final class DownloadManager: ObservableObject {
     }
 
     func cancelDownload(trackKey: String) {
+        pendingDownloads.removeAll { $0.track.effectiveTrackKey == trackKey }
         let task = activeTasks.removeValue(forKey: trackKey)
         activeTaskIDs.removeValue(forKey: trackKey)
         activeProgress.removeValue(forKey: trackKey)
         activeDownloads.removeValue(forKey: trackKey)
         lastProgressReportTime.removeValue(forKey: trackKey)
         task?.cancel()
+        startQueuedDownloads()
     }
 
     func delete(_ file: LocalAudioFile) {
@@ -295,10 +324,8 @@ final class DownloadManager: ObservableObject {
     private func updateProgress(key: String, taskId: UUID, value: Double) {
         guard activeTaskIDs[key] == taskId else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if value < 1.0 {
-            if let lastTime = lastProgressReportTime[key], now - lastTime < 0.25 {
-                return
-            }
+        if value < 1.0, let lastTime = lastProgressReportTime[key] {
+            guard now - lastTime >= 0.25 else { return }
             if let existing = activeProgress[key], abs(existing - value) < 0.02 {
                 return
             }

@@ -368,6 +368,29 @@ private struct TrackRowTrailingActionView: View {
     }
 }
 
+struct PlaylistDownloadButton: View {
+    let tracks: [TrackDto]
+    var hasMoreTracks = false
+
+    @EnvironmentObject private var downloads: DownloadManager
+    @EnvironmentObject private var settings: AppSettings
+
+    var body: some View {
+        Button {
+            downloads.startPlaylistDownload(tracks: tracks, quality: settings.preferredDownloadQuality)
+        } label: {
+            Label(
+                hasMoreTracks ? L10n.t("下载已加载曲目", "読み込み済みの曲をダウンロード") : L10n.t("下载全部", "すべてダウンロード"),
+                systemImage: "arrow.down.circle"
+            )
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, minHeight: 40)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!tracks.contains { !downloads.isDownloading($0) && downloads.localFile(for: $0) == nil })
+    }
+}
+
 struct TrackRowView: View {
     let track: TrackDto
     var index: Int? = nil
