@@ -127,6 +127,8 @@ struct PlaylistDetailView: View {
                         }
                         .buttonStyle(.bordered)
                     }
+
+                    PlaylistDownloadButton(tracks: tracks)
                 }
             }
             .padding(.horizontal, 16)

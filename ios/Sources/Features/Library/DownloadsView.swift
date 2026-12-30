@@ -79,10 +79,11 @@ struct DownloadsView: View {
 
             if !downloads.activeDownloads.isEmpty {
                 let activeItems = downloads.activeDownloads.values.sorted {
+                    if $0.isQueued != $1.isQueued { return !$0.isQueued }
                     if $0.title != $1.title { return $0.title < $1.title }
                     return $0.trackKey < $1.trackKey
                 }
-                Section(L10n.t("正在下载 (\(activeItems.count))", "ダウンロード中 (\(activeItems.count))")) {
+                Section(L10n.t("下载队列 (\(activeItems.count))", "ダウンロードキュー (\(activeItems.count))")) {
                     ForEach(activeItems) { info in
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 5) {
@@ -96,13 +97,19 @@ struct DownloadsView: View {
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
-                                HStack(spacing: 8) {
-                                    ProgressView(value: max(0, min(1, info.progress)))
-                                        .tint(.accentColor)
-                                    Text("\(Int((max(0, min(1, info.progress))) * 100))%")
-                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                if info.isQueued {
+                                    Text(L10n.t("等待下载", "ダウンロード待ち"))
+                                        .font(.caption2.weight(.semibold))
                                         .foregroundColor(.secondary)
-                                        .frame(width: 34, alignment: .trailing)
+                                } else {
+                                    HStack(spacing: 8) {
+                                        ProgressView(value: max(0, min(1, info.progress)))
+                                            .tint(.accentColor)
+                                        Text("\(Int((max(0, min(1, info.progress))) * 100))%")
+                                            .font(.caption2.monospacedDigit().weight(.semibold))
+                                            .foregroundColor(.secondary)
+                                            .frame(width: 34, alignment: .trailing)
+                                    }
                                 }
                             }
 
