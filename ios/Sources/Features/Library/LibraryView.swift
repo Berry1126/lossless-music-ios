@@ -337,7 +337,7 @@ struct LibraryView: View {
                 NavigationStack {
                     Form {
                         Section(L10n.t("外部歌单链接", "外部プレイリストURL")) {
-                            TextField(L10n.t("网易云 / QQ音乐 / 酷狗 / Apple Music 歌单链接", "網易雲 / QQ音楽 / Kugou / Apple Music のURL"), text: $importURL)
+                            TextField(L10n.t("网易云 / QQ音乐 / 酷狗 / Apple Music / Spotify 歌单链接", "網易雲 / QQ音楽 / Kugou / Apple Music / Spotify のURL"), text: $importURL)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                             TextField(L10n.t("自定义名称 (可选)", "カスタム名 (任意)"), text: $importName)
